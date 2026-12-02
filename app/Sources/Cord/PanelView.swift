@@ -31,7 +31,6 @@ struct PanelView: View {
                 .padding(.vertical, 6)
         }
         .frame(width: 300)
-        .animation(.easeOut(duration: 0.2), value: status.state)
     }
 
     // MARK: Header
@@ -88,20 +87,33 @@ struct PanelView: View {
                 .interpolationMethod(.monotone)
         }
         .chartXAxis(.hidden)
+        .chartYScale(domain: 0...chartCeiling)
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 2)) { v in
+            AxisMarks(position: .trailing, values: [0, chartCeiling]) { v in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
                     .foregroundStyle(.quaternary)
                 AxisValueLabel {
                     if let d = v.as(Double.self) {
-                        Text(Format.compactRate(Int64(d)))
+                        Text(Format.compactRate(Int64(d)).trimmingCharacters(in: .whitespaces))
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.tertiary)
+                            .frame(width: 34, alignment: .trailing)
                     }
                 }
             }
         }
         .frame(height: 56)
+    }
+
+    /// Y-axis top snapped to 1-2-5 steps (min 1 MB/s), so the chart only
+    /// rescales when traffic crosses a step instead of every second.
+    private var chartCeiling: Double {
+        let peak = model.history.map { max($0.down, $0.up) }.max() ?? 0
+        var step = 1_000_000.0
+        while true {
+            for m in [1.0, 2.0, 5.0] where peak <= step * m { return step * m }
+            step *= 10
+        }
     }
 
     private var details: some View {
@@ -235,7 +247,7 @@ private struct Metric: View {
             Text(value)
                 .font(.system(size: 17, weight: .medium, design: .monospaced))
                 .monospacedDigit()
-                .contentTransition(.numericText())
+                .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

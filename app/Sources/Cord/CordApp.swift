@@ -18,11 +18,29 @@ struct CordApp: App {
                         .background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.colorScheme, .dark))
                 renderer.scale = 2
-                if let img = renderer.nsImage, let tiff = img.tiffRepresentation,
-                   let rep = NSBitmapImageRep(data: tiff),
-                   let png = rep.representation(using: .png, properties: [:]) {
-                    try? png.write(to: URL(fileURLWithPath: path))
+                writePNG(renderer.nsImage, to: path)
+
+                // Menu bar glyph in each state, on light and dark bars.
+                func sample(_ st: TetherStatus.State, _ rate: Int64) -> TetherStatus {
+                    var s = TetherStatus(state: st, message: "\(st)"); s.downRate = rate; return s
                 }
+                let samples = [sample(.connected, 12_400_000), sample(.connected, 840_000),
+                               sample(.connected, 0), sample(.waiting, 0),
+                               sample(.paused, 0), sample(.error, 0)]
+                let strip = HStack(spacing: 0) {
+                    ForEach([Color.white, Color(white: 0.16)], id: \.self) { bg in
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(samples.enumerated()), id: \.offset) { _, s in
+                                Image(nsImage: MenuBarLabel.render(s)).renderingMode(.template)
+                                    .foregroundStyle(bg == .white ? Color.black : Color.white)
+                            }
+                        }
+                        .padding(10).background(bg)
+                    }
+                }
+                let r2 = ImageRenderer(content: strip)
+                r2.scale = 4
+                writePNG(r2.nsImage, to: path.replacingOccurrences(of: ".png", with: "-menubar.png"))
                 exit(0)
             }
         }
@@ -38,36 +56,77 @@ struct CordApp: App {
     }
 }
 
-/// The menu bar item: a cable glyph, plus live download speed while connected.
+/// The menu bar item. Rendered to a fixed-size template image so the status
+/// item never changes width while the speed ticks (no shifting neighbours).
 struct MenuBarLabel: View {
     let status: TetherStatus
 
     var body: some View {
-        HStack(spacing: 4) {
-            Image(nsImage: Self.symbol(for: status.state))
-            if status.state == .connected {
-                Text(Format.compactRate(status.downRate))
-                    .monospacedDigit()
-            }
-        }
+        Image(nsImage: Self.render(status))
     }
 
-    static func symbol(for state: TetherStatus.State) -> NSImage {
-        let names: [String]
-        switch state {
-        case .connected: names = ["cable.connector"]
-        case .starting: names = ["arrow.triangle.2.circlepath"]
-        case .paused: names = ["pause.circle"]
-        case .waiting: names = ["cable.connector.slash", "cable.connector"]
-        case .unauthorized, .tetheringMode, .error: names = ["exclamationmark.triangle"]
-        }
-        for name in names {
-            if let img = NSImage(systemSymbolName: name, accessibilityDescription: "Cord") {
-                img.isTemplate = true
-                return img
+    @MainActor
+    static func render(_ status: TetherStatus) -> NSImage {
+        let connected = status.state == .connected
+        let content = HStack(spacing: 3) {
+            CordGlyph(state: status.state)
+                .frame(width: 16, height: 16)
+            if connected {
+                Text(Format.compactRate(status.downRate))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .frame(width: 36, alignment: .trailing)
             }
         }
-        return NSImage()
+        .foregroundStyle(Color.black)
+        .frame(height: 18)
+
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        let image = renderer.nsImage ?? NSImage()
+        image.isTemplate = true // macOS tints it for light/dark menu bars
+        image.accessibilityDescription = "Cord: \(status.message)"
+        return image
+    }
+}
+
+/// Menu bar glyph derived from the app icon: a phone with a cord curling out
+/// into a signal dot. Dimmed when not connected; a small mark shows trouble.
+struct CordGlyph: View {
+    let state: TetherStatus.State
+
+    var body: some View {
+        Canvas { ctx, size in
+            let s = size.width / 16
+            func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x * s, y: y * s) }
+            let line = StrokeStyle(lineWidth: 1.35 * s, lineCap: .round, lineJoin: .round)
+            let active = state == .connected || state == .starting
+
+            // Phone body
+            let phone = Path(roundedRect: CGRect(origin: p(1.5, 1.0), size: CGSize(width: 5.8 * s, height: 10.6 * s)),
+                             cornerRadius: 1.6 * s)
+            ctx.stroke(phone, with: .color(.black), style: line)
+
+            // Cord: straight out of the bottom, sweeping round and up to the right
+            var cord = Path()
+            cord.move(to: p(4.4, 11.6))
+            cord.addCurve(to: p(13.2, 5.4), control1: p(4.4, 15.6), control2: p(13.2, 14.4))
+            ctx.stroke(cord, with: .color(.black.opacity(active ? 1 : 0.4)), style: line)
+
+            // Cord end: solid when live, hollow when idle, ring + bar on trouble
+            let dot = Path(ellipseIn: CGRect(x: 11.5 * s, y: 1.8 * s, width: 3.4 * s, height: 3.4 * s))
+            switch state {
+            case .connected, .starting:
+                ctx.fill(dot, with: .color(.black))
+            case .paused, .waiting:
+                ctx.stroke(dot, with: .color(.black.opacity(0.4)), style: StrokeStyle(lineWidth: 1.2 * s))
+            case .unauthorized, .tetheringMode, .error:
+                ctx.stroke(dot, with: .color(.black), style: StrokeStyle(lineWidth: 1.2 * s))
+                var slash = Path()
+                slash.move(to: p(11.2, 5.6))
+                slash.addLine(to: p(15.2, 1.4))
+                ctx.stroke(slash, with: .color(.black), style: line)
+            }
+        }
     }
 }
 
@@ -95,13 +154,24 @@ enum Format {
         return "\(s / 3600)h \(String(format: "%02d", (s % 3600) / 60))m"
     }
 
-    /// Short enough for the menu bar: "840K", "12.4M".
+    /// Always 5 characters for the menu bar: "12.4M", " 840K", "   0B".
     static func compactRate(_ n: Int64) -> String {
         let v = Double(n)
+        let s: String
         switch v {
-        case 1_000_000...: return String(format: "%.1fM", v / 1_000_000)
-        case 1_000...: return String(format: "%.0fK", v / 1_000)
-        default: return "\(n)B"
+        case 100_000_000...: s = String(format: "%.0fM", v / 1_000_000)
+        case 1_000_000...: s = String(format: "%.1fM", v / 1_000_000)
+        case 1_000...: s = String(format: "%.0fK", v / 1_000)
+        default: s = "\(n)B"
         }
+        return String(repeating: " ", count: max(0, 5 - s.count)) + s
     }
+}
+
+@MainActor
+private func writePNG(_ image: NSImage?, to path: String) {
+    guard let image, let tiff = image.tiffRepresentation,
+          let rep = NSBitmapImageRep(data: tiff),
+          let png = rep.representation(using: .png, properties: [:]) else { return }
+    try? png.write(to: URL(fileURLWithPath: path))
 }
