@@ -1,6 +1,6 @@
-# Downloaded / built binaries (fetch with `make deps`, build with `make build`)
-/bin/
-/assets/
-/dist/
+# Downloaded sing-box binaries (make deps) and build output (make)
+/vendor/
+/build/
+/app/.build/
 *.log
 .DS_Store

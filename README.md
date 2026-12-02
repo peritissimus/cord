@@ -1,10 +1,12 @@
-# usb-tether
+<p align="center"><img src="icon/cord.svg" width="160" alt="Cord icon"></p>
 
-Plug an Android phone into a Mac over USB and get the phone's mobile internet. No phone app, no root, no kernel extension.
+<h1 align="center">Cord</h1>
+
+<p align="center">Plug an Android phone into your Mac and get its mobile internet.<br>No phone app, no root, no kernel extension.</p>
 
 ## Why
 
-Most Android phones do USB tethering with RNDIS, a Microsoft protocol macOS doesn't support. Some phones can switch to NCM, which macOS does support, but many vendor builds (Realme, OPPO, OnePlus…) ignore that setting. This tool does what EasyTether does, using open-source parts:
+Most Android phones do USB tethering with RNDIS, a Microsoft protocol macOS doesn't support. Some phones can switch to NCM, which macOS does support, but many vendor builds (Realme, OPPO, OnePlus…) ignore that setting. Cord does what EasyTether does, using open-source parts:
 
 ```
 Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► sing-box on phone ─► mobile data
@@ -18,12 +20,12 @@ Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► si
 
 | Component | Runs as | What it does |
 |---|---|---|
-| `usbtether daemon` | root (LaunchDaemon) | Watches adb for the phone, pushes the proxy, sets up the forward, the TUN and the network service, health-checks them, and tears everything down on unplug or failure. |
-| `usbtether menubar` | user (LaunchAgent) | 📱 menu bar item: state, live speed, data used, Pause/Resume, Reconnect, dashboard. |
-| sing-box Clash API | — | Dashboard at <http://127.0.0.1:9090/ui/> (live connections and traffic). |
+| `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go. Watches adb for the phone, pushes the proxy, sets up the forward, the TUN and the network service, health-checks them, and tears everything down on unplug or failure. |
+| `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app: status, live speed with a traffic chart, data used, Pause/Resume, Reconnect, setup hints. |
 | Status API | — | `GET http://127.0.0.1:9091/status`, `POST /pause`, `/resume`, `/restart`. |
+| Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/> (every live connection). |
 
-The daemon runs `adb` as your user, so your existing `~/.android` keys are used. The binaries are installed root-owned in `/usr/local/lib/usbtether`, so nothing in your home directory runs as root.
+`cordd` runs `adb` as your user, so your existing `~/.android` keys are used. The binaries are installed root-owned in `/usr/local/lib/cord`, so nothing in your home directory runs as root.
 
 ## Phone setup (once)
 
@@ -34,17 +36,17 @@ The daemon runs `adb` as your user, so your existing `~/.android` keys are used.
 
 ## Install
 
-Requires Go 1.25+, `adb` (`brew install --cask android-platform-tools`) and an Apple Silicon Mac with an arm64 phone.
+Requires an Apple Silicon Mac on macOS 14+, an arm64 Android phone, Go 1.25+, Xcode (Swift 6), `adb` (`brew install --cask android-platform-tools`) and `rsvg-convert` (`brew install librsvg`).
 
 ```bash
-make install     # downloads sing-box, builds, installs launchd jobs (asks for sudo)
+make install     # fetch sing-box, build cordd + Cord.app, install launchd jobs (asks for sudo)
 ```
 
 From then on, plug in the phone and it connects. Unplug it and the Mac falls back to Wi-Fi.
 
 ```bash
 make status      # JSON status
-make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/usbtether)
+make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/cord)
 make uninstall
 ```
 

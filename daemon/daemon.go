@@ -171,18 +171,33 @@ func (d *daemon) step(ctx context.Context) {
 				present = true
 			}
 		}
-		select {
-		case <-s.dead:
-			d.teardown(ctx)
-			d.set("error", "Connection dropped ("+s.why+"), retrying", "")
-			d.retryAfter = time.Now().Add(3 * time.Second)
-			return
-		default:
-		}
 		if !present {
 			d.teardown(ctx)
 			d.set("waiting", "Phone unplugged", "")
 			return
+		}
+		select {
+		case <-s.dead:
+			// On unplug the proxy usually dies a moment before adb notices the
+			// device is gone; give it a beat so we report the real cause.
+			time.Sleep(1500 * time.Millisecond)
+			unplugged := true
+			if again, err := d.adb.devices(ctx); err == nil {
+				for _, dv := range again {
+					if dv.Serial == s.serial && dv.State == "device" {
+						unplugged = false
+					}
+				}
+			}
+			d.teardown(ctx)
+			if unplugged {
+				d.set("waiting", "Phone unplugged", "")
+				return
+			}
+			d.set("error", "Connection dropped ("+s.why+"), retrying", "")
+			d.retryAfter = time.Now().Add(3 * time.Second)
+			return
+		default:
 		}
 		if time.Since(d.lastHealth) > 10*time.Second {
 			d.lastHealth = time.Now()

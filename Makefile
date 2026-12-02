@@ -1,42 +1,65 @@
 SING_BOX_VERSION ?= 1.14.7
 RELEASES := https://github.com/SagerNet/sing-box/releases/download/v$(SING_BOX_VERSION)
+APP := build/Cord.app
 
-.PHONY: all deps build install uninstall status logs clean
+.PHONY: all deps daemon app icon install uninstall status logs clean
 
-all: deps build
+all: deps daemon app
 
-## deps: download sing-box for the Mac (darwin-arm64) and the phone (android-arm64)
-deps: bin/sing-box assets/sing-box-android
+## deps: sing-box for the Mac (darwin-arm64) and for the phone (android-arm64)
+deps: vendor/sing-box-darwin vendor/sing-box-android
 
-bin/sing-box:
-	@mkdir -p bin dist
-	curl -fsSL -o dist/mac.tar.gz $(RELEASES)/sing-box-$(SING_BOX_VERSION)-darwin-arm64.tar.gz
-	tar -xzf dist/mac.tar.gz -C dist
-	mv dist/sing-box-$(SING_BOX_VERSION)-darwin-arm64/sing-box $@
+vendor/sing-box-darwin:
+	@mkdir -p vendor build/dl
+	curl -fsSL -o build/dl/mac.tar.gz $(RELEASES)/sing-box-$(SING_BOX_VERSION)-darwin-arm64.tar.gz
+	tar -xzf build/dl/mac.tar.gz -C build/dl
+	mv build/dl/sing-box-$(SING_BOX_VERSION)-darwin-arm64/sing-box $@
 	xattr -d com.apple.quarantine $@ 2>/dev/null || true
 
-assets/sing-box-android:
-	@mkdir -p assets dist
-	curl -fsSL -o dist/android.tar.gz $(RELEASES)/sing-box-$(SING_BOX_VERSION)-android-arm64.tar.gz
-	tar -xzf dist/android.tar.gz -C dist
-	mv dist/sing-box-$(SING_BOX_VERSION)-android-arm64/sing-box $@
+vendor/sing-box-android:
+	@mkdir -p vendor build/dl
+	curl -fsSL -o build/dl/android.tar.gz $(RELEASES)/sing-box-$(SING_BOX_VERSION)-android-arm64.tar.gz
+	tar -xzf build/dl/android.tar.gz -C build/dl
+	mv build/dl/sing-box-$(SING_BOX_VERSION)-android-arm64/sing-box $@
 
-## build: compile the usbtether binary
-build:
-	go build -o bin/usbtether .
+## daemon: the root launchd service (Go)
+daemon:
+	@mkdir -p build
+	cd daemon && go build -o ../build/cordd .
 
-## install: install binaries + launchd daemon and menu bar agent (asks for sudo)
+## icon: icon/cord.svg -> build/AppIcon.icns (needs rsvg-convert: brew install librsvg)
+icon: build/AppIcon.icns
+
+build/AppIcon.icns: icon/cord.svg
+	@mkdir -p build/AppIcon.iconset
+	@for s in 16 32 128 256 512; do \
+	  rsvg-convert -w $$s -h $$s icon/cord.svg -o build/AppIcon.iconset/icon_$${s}x$${s}.png; \
+	  rsvg-convert -w $$((s*2)) -h $$((s*2)) icon/cord.svg -o build/AppIcon.iconset/icon_$${s}x$${s}@2x.png; \
+	done
+	iconutil -c icns build/AppIcon.iconset -o $@
+
+## app: the SwiftUI menu bar app bundle
+app: icon
+	cd app && swift build -c release
+	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	cp app/.build/release/Cord $(APP)/Contents/MacOS/Cord
+	cp app/Info.plist $(APP)/Contents/Info.plist
+	cp build/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
+	codesign --force --sign - $(APP)
+
+## install: daemon + Cord.app + launchd jobs (asks for sudo)
 install: all
-	sudo bin/usbtether install
+	sudo build/cordd install
 
-uninstall:
-	sudo bin/usbtether uninstall
+uninstall: daemon
+	sudo build/cordd uninstall
 
 status:
-	@bin/usbtether status
+	@build/cordd status
 
 logs:
-	tail -f /usr/local/var/usbtether/daemon.log
+	tail -f /usr/local/var/cord/daemon.log
 
+## clean: remove build output (keeps downloaded sing-box in vendor/)
 clean:
-	rm -rf bin assets dist
+	rm -r build app/.build
