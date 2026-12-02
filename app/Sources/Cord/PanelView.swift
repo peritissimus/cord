@@ -2,7 +2,8 @@ import AppKit
 import Charts
 import SwiftUI
 
-/// The popover shown from the menu bar item.
+/// The popover shown from the menu bar item. Deliberately quiet: monochrome,
+/// monospaced figures, hairline dividers, one status accent.
 struct PanelView: View {
     let model: TetherModel
     @Environment(\.openURL) private var openURL
@@ -11,111 +12,105 @@ struct PanelView: View {
     private var connected: Bool { status.state == .connected }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             header
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+            Hairline()
             if connected {
-                speedTiles
-                chart
-                stats
+                throughput.padding(14)
+                Hairline()
+                details.padding(.horizontal, 14).padding(.vertical, 10)
             } else {
-                guidance
+                guidance.padding(14)
             }
-            Divider()
-            actions
+            Hairline()
+            footer
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
         }
-        .padding(16)
-        .frame(width: 340)
-        .animation(.smooth(duration: 0.3), value: status.state)
+        .frame(width: 300)
+        .animation(.easeOut(duration: 0.2), value: status.state)
     }
 
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 40, height: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Cord").font(.headline)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(stateColor)
-                        .frame(width: 7, height: 7)
-                        .shadow(color: stateColor.opacity(0.7), radius: connected ? 3 : 0)
-                    Text(status.message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("CORD")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .tracking(1.5)
+                Text(subtitle)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Spacer(minLength: 0)
+            Spacer()
+            StatusBadge(state: status.state)
         }
     }
 
-    private var stateColor: Color {
+    private var subtitle: String {
         switch status.state {
-        case .connected: .green
-        case .starting: .orange
-        case .paused, .waiting: .gray
-        case .unauthorized, .tetheringMode, .error: .red
+        case .connected:
+            var parts = [status.device ?? "phone", "usb"]
+            if let since = status.since { parts.append(Format.uptime(since: since)) }
+            return parts.joined(separator: " · ")
+        default:
+            return status.message.lowercased()
         }
     }
 
     // MARK: Connected
 
-    private var speedTiles: some View {
-        HStack(spacing: 10) {
-            SpeedTile(label: "Download", systemImage: "arrow.down", value: status.downRate, tint: .cordWarm)
-            SpeedTile(label: "Upload", systemImage: "arrow.up", value: status.upRate, tint: .cordPink)
+    private var throughput: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 0) {
+                Metric(label: "DOWN", value: Format.rate(status.downRate))
+                Metric(label: "UP", value: Format.rate(status.upRate))
+            }
+            chart
         }
     }
 
     private var chart: some View {
         Chart(model.history) { s in
-            AreaMark(x: .value("Time", s.date), y: .value("Down", s.down), series: .value("Dir", "Down"))
-                .foregroundStyle(.linearGradient(colors: [.cordWarm.opacity(0.45), .cordWarm.opacity(0.02)],
-                                                 startPoint: .top, endPoint: .bottom))
+            LineMark(x: .value("t", s.date), y: .value("bps", s.down), series: .value("d", "down"))
+                .foregroundStyle(Color.primary.opacity(0.85))
+                .lineStyle(StrokeStyle(lineWidth: 1))
                 .interpolationMethod(.monotone)
-            LineMark(x: .value("Time", s.date), y: .value("Down", s.down), series: .value("Dir", "Down"))
-                .foregroundStyle(Color.cordWarm)
-                .lineStyle(StrokeStyle(lineWidth: 1.6))
-                .interpolationMethod(.monotone)
-            LineMark(x: .value("Time", s.date), y: .value("Up", s.up), series: .value("Dir", "Up"))
-                .foregroundStyle(Color.cordPink)
-                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+            LineMark(x: .value("t", s.date), y: .value("bps", s.up), series: .value("d", "up"))
+                .foregroundStyle(Color.primary.opacity(0.35))
+                .lineStyle(StrokeStyle(lineWidth: 1))
                 .interpolationMethod(.monotone)
         }
         .chartXAxis(.hidden)
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { v in
-                AxisGridLine().foregroundStyle(.quaternary)
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 2)) { v in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+                    .foregroundStyle(.quaternary)
                 AxisValueLabel {
-                    if let d = v.as(Double.self) { Text(Format.compactRate(Int64(d))) }
+                    if let d = v.as(Double.self) {
+                        Text(Format.compactRate(Int64(d)))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             }
         }
-        .frame(height: 90)
+        .frame(height: 56)
     }
 
-    private var stats: some View {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-            GridRow {
-                StatLabel("Data used")
-                Text("\(Format.bytes(status.downTotal)) ↓  \(Format.bytes(status.upTotal)) ↑")
-            }
-            GridRow {
-                StatLabel("Connections")
-                Text("\(status.connections)")
-            }
-            if let since = status.since {
-                GridRow {
-                    StatLabel("Connected")
-                    Text(since, style: .relative) + Text(" ago")
-                }
-            }
+    private var details: some View {
+        VStack(spacing: 5) {
+            Row(key: "RX", value: Format.bytes(status.downTotal))
+            Row(key: "TX", value: Format.bytes(status.upTotal))
+            Row(key: "CONNS", value: "\(status.connections)")
+            Row(key: "ROUTE", value: "utun99 → adb:1080")
         }
-        .font(.callout)
-        .monospacedDigit()
     }
 
     // MARK: Not connected
@@ -124,125 +119,188 @@ struct PanelView: View {
     private var guidance: some View {
         switch status.state {
         case .waiting:
-            Hint(systemImage: "cable.connector", title: "Plug in your phone",
-                 lines: ["USB debugging on", "USB mode: File transfer", "Mobile data on"])
+            Checklist(title: "Waiting for device",
+                      items: ["usb debugging enabled", "usb mode: file transfer", "mobile data on"])
         case .unauthorized:
-            Hint(systemImage: "hand.tap", title: "Allow this Mac on your phone",
-                 lines: ["Unlock the phone and tap “Allow” on the USB debugging prompt."])
+            Checklist(title: "Authorization required",
+                      items: ["unlock phone", "accept “allow usb debugging”"])
         case .tetheringMode:
-            Hint(systemImage: "exclamationmark.triangle", title: "Phone is in USB tethering mode",
-                 lines: ["macOS can’t use it. Pull down notifications, tap the USB notice and choose File transfer."])
+            Checklist(title: "Unsupported usb mode",
+                      items: ["phone is in rndis tethering", "switch usb mode to file transfer"])
         case .paused:
-            Hint(systemImage: "pause.circle", title: "Paused",
-                 lines: ["Your Mac is using its normal network. Resume to route through the phone."])
+            Checklist(title: "Paused", items: ["routing via default network"])
         case .starting:
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text(status.message).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini)
+                Text(status.message.lowercased())
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 6)
         case .error:
-            Hint(systemImage: "exclamationmark.triangle",
-                 title: model.daemonReachable ? "Something went wrong" : "Cord service isn’t running",
-                 lines: [model.daemonReachable ? status.message : "Reinstall with: make install"])
+            Checklist(title: model.daemonReachable ? "Error" : "Service not running",
+                      items: [model.daemonReachable ? status.message.lowercased() : "run: make install"])
         case .connected:
             EmptyView()
         }
     }
 
-    // MARK: Actions
+    // MARK: Footer
 
-    private var actions: some View {
-        HStack(spacing: 8) {
+    private var footer: some View {
+        HStack(spacing: 2) {
             if status.state == .paused {
-                Button { model.resume() } label: { Label("Resume", systemImage: "play.fill") }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.cordWarm)
+                FooterButton(title: "Resume", systemImage: "play") { model.resume() }
             } else {
-                Button { model.pause() } label: { Label("Pause", systemImage: "pause.fill") }
+                FooterButton(title: "Pause", systemImage: "pause") { model.pause() }
                     .disabled(!model.daemonReachable)
             }
-            Button { model.reconnect() } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
+            FooterButton(title: "Reconnect", systemImage: "arrow.clockwise") { model.reconnect() }
                 .disabled(!model.daemonReachable || status.state == .paused)
             Spacer()
             Menu {
-                Button("Open Dashboard") { openURL(model.dashboardURL) }
+                Button("Connections…") { openURL(model.dashboardURL) }
                     .disabled(!connected)
-                Button("Show Logs") {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: "/usr/local/var/cord"))
-                }
+                Button("Logs…") { NSWorkspace.shared.open(URL(fileURLWithPath: "/usr/local/var/cord")) }
                 Divider()
-                Button("Quit Cord Menu") { NSApp.terminate(nil) }
+                Button("Quit") { NSApp.terminate(nil) }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 24, height: 22)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
         }
-        .controlSize(.regular)
     }
 }
 
-// MARK: - Pieces
+// MARK: - Components
 
-private struct SpeedTile: View {
-    let label: String
-    let systemImage: String
-    let value: Int64
-    let tint: Color
+private struct Hairline: View {
+    var body: some View {
+        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+    }
+}
+
+private struct StatusBadge: View {
+    let state: TetherStatus.State
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(label, systemImage: systemImage)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(tint)
-            Text(Format.rate(value))
-                .font(.system(.title3, design: .rounded).weight(.semibold))
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text(label)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .tracking(0.8)
+                .foregroundStyle(state == .connected ? Color.primary : Color.secondary)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+    }
+
+    private var label: String {
+        switch state {
+        case .connected: "LIVE"
+        case .starting: "INIT"
+        case .paused: "PAUSED"
+        case .waiting: "IDLE"
+        case .unauthorized: "AUTH"
+        case .tetheringMode, .error: "ERROR"
+        }
+    }
+
+    private var color: Color {
+        switch state {
+        case .connected: .green
+        case .starting: .orange
+        case .paused, .waiting: .secondary
+        case .unauthorized, .tetheringMode, .error: .red
+        }
+    }
+}
+
+private struct Metric: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .tracking(1.2)
+                .foregroundStyle(.tertiary)
+            Text(value)
+                .font(.system(size: 17, weight: .medium, design: .monospaced))
                 .monospacedDigit()
-                .contentTransition(.numericText(value: Double(value)))
-                .animation(.snappy, value: value)
+                .contentTransition(.numericText())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
-private struct StatLabel: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View { Text(text).foregroundStyle(.secondary) }
-}
-
-private struct Hint: View {
-    let systemImage: String
-    let title: String
-    let lines: [String]
+private struct Row: View {
+    let key: String
+    let value: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title2)
-                .foregroundStyle(Color.cordWarm)
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.callout.weight(.semibold))
-                ForEach(lines, id: \.self) { line in
-                    Text(line).font(.callout).foregroundStyle(.secondary)
+        HStack {
+            Text(key)
+                .tracking(1.2)
+                .foregroundStyle(.tertiary)
+            Spacer()
+            Text(value)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .font(.system(size: 10.5, design: .monospaced))
+    }
+}
+
+private struct Checklist: View {
+    let title: String
+    let items: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+            ForEach(items, id: \.self) { item in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("—").foregroundStyle(.quaternary)
+                    Text(item).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .font(.system(size: 11, design: .monospaced))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
-extension Color {
-    /// The icon's cord colours.
-    static let cordWarm = Color(red: 1.0, green: 0.55, blue: 0.33)
-    static let cordPink = Color(red: 1.0, green: 0.36, blue: 0.56)
+private struct FooterButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage).font(.system(size: 9, weight: .semibold))
+                Text(title).font(.system(size: 11))
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 5)
+                .fill(Color.primary.opacity(hovering && isEnabled ? 0.08 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.5))
+        .onHover { hovering = $0 }
+    }
 }

@@ -76,8 +76,23 @@ enum Format {
         n.formatted(.byteCount(style: .file, spellsOutZero: false))
     }
 
+    /// Fixed-shape rates so figures don't jump: "53 B/s", "1.0 KB/s", "12.4 MB/s".
     static func rate(_ n: Int64) -> String {
-        bytes(n) + "/s"
+        let v = Double(n)
+        switch v {
+        case 1_000_000_000...: return String(format: "%.2f GB/s", v / 1_000_000_000)
+        case 1_000_000...: return String(format: "%.1f MB/s", v / 1_000_000)
+        case 1_000...: return String(format: "%.1f KB/s", v / 1_000)
+        default: return "\(n) B/s"
+        }
+    }
+
+    /// "4m 12s", "2h 05m"
+    static func uptime(since: Date) -> String {
+        let s = max(0, Int(Date.now.timeIntervalSince(since)))
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m \(String(format: "%02d", s % 60))s" }
+        return "\(s / 3600)h \(String(format: "%02d", (s % 3600) / 60))m"
     }
 
     /// Short enough for the menu bar: "840K", "12.4M".
