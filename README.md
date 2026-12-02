@@ -64,10 +64,13 @@ claude mcp add --scope user cord -- /usr/local/lib/cord/cordd mcp
 | `device_info` | Model, Android version, battery, network type and signal, storage, screen state, app in front |
 | `screenshot` | Screen as a downscaled JPEG, plus the factor to convert to device pixels |
 | `ui_tree` | On-screen elements (text, descriptions, ids) with exact tap centres; cheaper and more precise than a screenshot |
-| `tap`, `tap_text` | Tap coordinates, or find an element by its text and tap it |
-| `swipe` | Swipe between points, or scroll up/down/left/right |
-| `type_text`, `key` | Type ASCII into the focused field; press home, back, enter, volume, power… |
+| `wait_for` | Wait until an element appears (or disappears) instead of sleeping while an app loads |
+| `tap`, `tap_text`, `long_press` | Tap or long-press coordinates, or find an element by its text and press it |
+| `swipe`, `scroll_to` | Swipe or scroll; scroll until an element is on screen (optionally tapping it), stopping at the end of the list |
+| `type_text`, `clear_field`, `key` | Type ASCII into the focused field, empty a field, press home, back, enter, volume, power… |
 | `list_apps`, `open_app` | List packages; open an app by package or common name |
+
+Every action returns the screen as it looks afterwards (pass `no_observe` to skip), so an agent sees the result of a tap without a second call. Tools wake the screen first if the phone is asleep. Password fields are masked in `ui_tree`, so their contents never leave the phone.
 
 The server's instructions tell agents never to type passwords, PINs or payment details, and to confirm before sending messages, buying, deleting or changing account settings. There is deliberately no raw shell tool.
 

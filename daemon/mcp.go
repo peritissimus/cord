@@ -24,9 +24,12 @@ import (
 )
 
 const mcpInstructions = `Tools for operating the Android phone connected to this Mac over USB (via Cord).
-Workflow: call ui_tree (or screenshot) to see the screen, act with tap_text / tap / swipe / type_text / key,
-then look again to confirm. Prefer tap_text and ui_tree coordinates over guessing from screenshots.
-All coordinates are device pixels. Never type passwords, PINs or payment details; ask the user to do that.
+Workflow: call ui_tree (or screenshot) to see the screen, then act with tap_text / tap / swipe / type_text / key.
+Every action returns the updated screen (as a ui_tree listing) so you can confirm the result without another call;
+pass no_observe=true to skip that. Use wait_for while an app loads and scroll_to for items further down a list.
+Prefer tap_text and ui_tree coordinates over guessing from screenshots. All coordinates are device pixels.
+The screen is woken automatically if it is asleep. Password fields are masked in ui_tree.
+Never type passwords, PINs, OTPs or payment details; ask the user to do that.
 Confirm with the user before sending messages, purchasing, deleting, or changing account settings.`
 
 type phone struct {
@@ -43,9 +46,10 @@ func runMCP() error {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "cord",
 		Title:   "Cord phone control",
-		Version: "1.0.0",
+		Version: "1.1.0",
 	}, &mcp.ServerOptions{Instructions: mcpInstructions})
 
+	// Looking
 	mcp.AddTool(s, &mcp.Tool{Name: "device_info",
 		Description: "Phone model, Android version, battery, network type, signal, storage, screen state and the app in front."},
 		p.deviceInfo)
@@ -55,18 +59,32 @@ func runMCP() error {
 	mcp.AddTool(s, &mcp.Tool{Name: "ui_tree",
 		Description: "List on-screen elements (text, descriptions, ids) with device-pixel tap centres. Cheaper and more precise than a screenshot."},
 		p.uiTree)
+	mcp.AddTool(s, &mcp.Tool{Name: "wait_for",
+		Description: "Wait until an element whose text, description or id contains the query appears (or, with gone=true, disappears). Use while apps load instead of sleeping."},
+		p.waitFor)
+
+	// Acting (each returns the updated screen unless no_observe is set)
 	mcp.AddTool(s, &mcp.Tool{Name: "tap",
 		Description: "Tap at device-pixel coordinates."},
 		p.tap)
 	mcp.AddTool(s, &mcp.Tool{Name: "tap_text",
 		Description: "Find an on-screen element whose text, description or id contains the query (case-insensitive) and tap its centre."},
 		p.tapText)
+	mcp.AddTool(s, &mcp.Tool{Name: "long_press",
+		Description: "Long-press an element found by query, or at device-pixel coordinates (menus, selection, drag handles)."},
+		p.longPress)
 	mcp.AddTool(s, &mcp.Tool{Name: "swipe",
 		Description: "Swipe between two device-pixel points, or scroll the screen by direction (up/down/left/right)."},
 		p.swipe)
+	mcp.AddTool(s, &mcp.Tool{Name: "scroll_to",
+		Description: "Scroll until an element matching the query is on screen, optionally tapping it. Stops at the end of the list."},
+		p.scrollTo)
 	mcp.AddTool(s, &mcp.Tool{Name: "type_text",
-		Description: "Type ASCII text into the focused field. Does not press Enter."},
+		Description: "Type ASCII text into the focused field. Does not press Enter. Use clear_field first to replace existing text."},
 		p.typeText)
+	mcp.AddTool(s, &mcp.Tool{Name: "clear_field",
+		Description: "Delete all text in the focused input field."},
+		p.clearField)
 	mcp.AddTool(s, &mcp.Tool{Name: "key",
 		Description: "Press a key: home, back, recents, enter, delete, tab, escape, power, wake, sleep, volume_up, volume_down, mute, or any KEYCODE_* name."},
 		p.key)
@@ -129,6 +147,53 @@ func (p *phone) execOut(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// ensureAwake wakes the screen if it is asleep, so taps and screenshots don't
+// land on a black display. It reports whether it had to wake the phone.
+func (p *phone) ensureAwake(ctx context.Context) (bool, error) {
+	out, err := p.sh(ctx, `P=$(dumpsys power 2>/dev/null); echo "$P" | grep -m1 -o 'mWakefulness=[A-Za-z]*'`)
+	if err != nil {
+		return false, err
+	}
+	if strings.Contains(out, "Awake") {
+		return false, nil
+	}
+	if _, err := p.sh(ctx, "input keyevent KEYCODE_WAKEUP"); err != nil {
+		return false, err
+	}
+	time.Sleep(700 * time.Millisecond)
+	return true, nil
+}
+
+// act wakes the phone, runs an input command, and (unless noObserve) returns
+// the screen as it looks afterwards so the agent can confirm the result.
+func (p *phone) act(ctx context.Context, cmd, msg string, noObserve bool) (*mcp.CallToolResult, any, error) {
+	woke, err := p.ensureAwake(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cmd != "" {
+		if _, err := p.sh(ctx, cmd); err != nil {
+			return nil, nil, err
+		}
+	}
+	if woke {
+		msg = "(woke the screen first) " + msg
+	}
+	if noObserve {
+		return text(msg), nil, nil
+	}
+	time.Sleep(800 * time.Millisecond) // let animations and navigation settle
+	return text(msg + "\n\n--- screen now ---\n" + p.observe(ctx)), nil, nil
+}
+
+func (p *phone) observe(ctx context.Context) string {
+	els, pkg, err := p.dumpUI(ctx)
+	if err != nil {
+		return "(could not read the screen: " + err.Error() + ")"
+	}
+	return formatTree(els, pkg, "", 70)
+}
+
 // ---- device_info -----------------------------------------------------------
 
 func (p *phone) deviceInfo(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -166,6 +231,10 @@ type screenshotIn struct {
 }
 
 func (p *phone) screenshot(ctx context.Context, _ *mcp.CallToolRequest, in screenshotIn) (*mcp.CallToolResult, any, error) {
+	woke, err := p.ensureAwake(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	raw, err := p.execOut(ctx, "screencap", "-p")
 	if err != nil {
 		return nil, nil, err
@@ -180,10 +249,7 @@ func (p *phone) screenshot(ctx context.Context, _ *mcp.CallToolRequest, in scree
 	}
 	maxSide = min(maxSide, 2400)
 	b := src.Bounds()
-	scale := float64(maxSide) / float64(max(b.Dx(), b.Dy()))
-	if scale > 1 {
-		scale = 1
-	}
+	scale := min(float64(maxSide)/float64(max(b.Dx(), b.Dy())), 1)
 	w, h := int(float64(b.Dx())*scale), int(float64(b.Dy())*scale)
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
@@ -193,13 +259,16 @@ func (p *phone) screenshot(ctx context.Context, _ *mcp.CallToolRequest, in scree
 	}
 	note := fmt.Sprintf("Device screen %dx%d; image %dx%d. Device pixel = image pixel × %.4f.",
 		b.Dx(), b.Dy(), w, h, 1/scale)
+	if woke {
+		note = "(woke the screen first) " + note
+	}
 	return &mcp.CallToolResult{Content: []mcp.Content{
 		&mcp.ImageContent{Data: buf.Bytes(), MIMEType: "image/jpeg"},
 		&mcp.TextContent{Text: note},
 	}}, nil, nil
 }
 
-// ---- ui_tree ---------------------------------------------------------------
+// ---- UI tree ---------------------------------------------------------------
 
 type uiNode struct {
 	Text      string   `xml:"text,attr"`
@@ -210,6 +279,7 @@ type uiNode struct {
 	Clickable string   `xml:"clickable,attr"`
 	Checked   string   `xml:"checked,attr"`
 	Focused   string   `xml:"focused,attr"`
+	Password  string   `xml:"password,attr"`
 	Bounds    string   `xml:"bounds,attr"`
 	Children  []uiNode `xml:"node"`
 }
@@ -221,6 +291,8 @@ type element struct {
 	Clickable bool
 	Checked   bool
 	Focused   bool
+	Password  bool
+	TextLen   int // length of the raw text (for clearing fields)
 	X, Y      int
 	Area      int
 }
@@ -250,8 +322,11 @@ func (p *phone) dumpUI(ctx context.Context) ([]element, string, error) {
 			pkg = n.Pkg
 		}
 		m := boundsRE.FindStringSubmatch(n.Bounds)
+		password := n.Password == "true"
 		label := strings.TrimSpace(n.Text)
-		if label == "" {
+		if password {
+			label = "•••• (password field)" // never let the contents leave the phone
+		} else if label == "" {
 			label = strings.TrimSpace(n.Desc)
 		} else if d := strings.TrimSpace(n.Desc); d != "" && d != label {
 			label += " (" + d + ")"
@@ -273,7 +348,8 @@ func (p *phone) dumpUI(ctx context.Context) ([]element, string, error) {
 				}
 				els = append(els, element{
 					Label: label, ID: id, Class: cls,
-					Clickable: click || clickableAncestor, Checked: n.Checked == "true", Focused: n.Focused == "true",
+					Clickable: click || clickableAncestor, Checked: n.Checked == "true",
+					Focused: n.Focused == "true", Password: password, TextLen: len([]rune(n.Text)),
 					X: (x1 + x2) / 2, Y: (y1 + y2) / 2, Area: (x2 - x1) * (y2 - y1),
 				})
 			}
@@ -288,19 +364,13 @@ func (p *phone) dumpUI(ctx context.Context) ([]element, string, error) {
 	return els, pkg, nil
 }
 
-type uiTreeIn struct {
-	Filter string `json:"filter,omitempty" jsonschema:"only show elements whose label or id contains this text"`
-}
-
-func (p *phone) uiTree(ctx context.Context, _ *mcp.CallToolRequest, in uiTreeIn) (*mcp.CallToolResult, any, error) {
-	els, pkg, err := p.dumpUI(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
+// formatTree renders elements one per line: (x,y) "label" Class #id [flags].
+// limit caps the number of lines (0 = no cap).
+func formatTree(els []element, pkg, filter string, limit int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "app: %s\n", pkg)
-	f := strings.ToLower(in.Filter)
-	n := 0
+	f := strings.ToLower(filter)
+	n, more := 0, 0
 	for _, e := range els {
 		if e.Label == "" && e.ID == "" && !e.Focused {
 			continue // bare clickable containers add noise
@@ -308,7 +378,11 @@ func (p *phone) uiTree(ctx context.Context, _ *mcp.CallToolRequest, in uiTreeIn)
 		if f != "" && !strings.Contains(strings.ToLower(e.Label+" "+e.ID), f) {
 			continue
 		}
-		flags := []string{}
+		if limit > 0 && n >= limit {
+			more++
+			continue
+		}
+		var flags []string
 		if e.Clickable {
 			flags = append(flags, "tap")
 		}
@@ -335,69 +409,184 @@ func (p *phone) uiTree(ctx context.Context, _ *mcp.CallToolRequest, in uiTreeIn)
 	if n == 0 {
 		b.WriteString("(no labelled elements; try screenshot)\n")
 	}
-	return text(b.String()), nil, nil
+	if more > 0 {
+		fmt.Fprintf(&b, "… %d more (call ui_tree with a filter)\n", more)
+	}
+	return b.String()
+}
+
+// findMatches returns elements whose label contains q or whose id equals q,
+// best first: exact label, then tappable, then smallest (most specific).
+func findMatches(els []element, query string) []element {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil
+	}
+	var m []element
+	for _, e := range els {
+		if strings.Contains(strings.ToLower(e.Label), q) || strings.EqualFold(e.ID, q) {
+			m = append(m, e)
+		}
+	}
+	sort.SliceStable(m, func(i, j int) bool {
+		ei, ej := strings.EqualFold(m[i].Label, q), strings.EqualFold(m[j].Label, q)
+		if ei != ej {
+			return ei
+		}
+		if m[i].Clickable != m[j].Clickable {
+			return m[i].Clickable
+		}
+		return m[i].Area < m[j].Area
+	})
+	return m
+}
+
+func pick(matches []element, query string, index int) (element, string, error) {
+	if len(matches) == 0 {
+		return element{}, "", fmt.Errorf("nothing on screen matches %q; call ui_tree to see what is there", query)
+	}
+	if index < 0 || index >= len(matches) {
+		return element{}, "", fmt.Errorf("index %d out of range: %d matches", index, len(matches))
+	}
+	note := ""
+	if len(matches) > 1 {
+		note = fmt.Sprintf("; %d other matches (use index to pick another)", len(matches)-1)
+	}
+	return matches[index], note, nil
+}
+
+type uiTreeIn struct {
+	Filter string `json:"filter,omitempty" jsonschema:"only show elements whose label or id contains this text"`
+}
+
+func (p *phone) uiTree(ctx context.Context, _ *mcp.CallToolRequest, in uiTreeIn) (*mcp.CallToolResult, any, error) {
+	woke, err := p.ensureAwake(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	els, pkg, err := p.dumpUI(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := formatTree(els, pkg, in.Filter, 0)
+	if woke {
+		out = "(woke the screen first)\n" + out
+	}
+	return text(out), nil, nil
+}
+
+type waitForIn struct {
+	Query    string  `json:"query" jsonschema:"text, description or id to wait for"`
+	Gone     bool    `json:"gone,omitempty" jsonschema:"wait for it to disappear instead"`
+	TimeoutS float64 `json:"timeout_s,omitempty" jsonschema:"give up after this many seconds (default 10, max 60)"`
+}
+
+func (p *phone) waitFor(ctx context.Context, _ *mcp.CallToolRequest, in waitForIn) (*mcp.CallToolResult, any, error) {
+	if strings.TrimSpace(in.Query) == "" {
+		return nil, nil, errors.New("query is empty")
+	}
+	if _, err := p.ensureAwake(ctx); err != nil {
+		return nil, nil, err
+	}
+	timeout := in.TimeoutS
+	if timeout <= 0 {
+		timeout = 10
+	}
+	deadline := time.Now().Add(time.Duration(min(timeout, 60) * float64(time.Second)))
+	start := time.Now()
+	var els []element
+	var pkg string
+	for {
+		var err error
+		els, pkg, err = p.dumpUI(ctx)
+		if err == nil {
+			found := len(findMatches(els, in.Query)) > 0
+			if found != in.Gone {
+				verb := "appeared"
+				if in.Gone {
+					verb = "is gone"
+				}
+				return text(fmt.Sprintf("%q %s after %.1fs\n\n--- screen now ---\n%s",
+					in.Query, verb, time.Since(start).Seconds(), formatTree(els, pkg, "", 70))), nil, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			state := "did not appear"
+			if in.Gone {
+				state = "is still there"
+			}
+			return nil, nil, fmt.Errorf("%q %s after %.0fs; screen now:\n%s", in.Query, state, timeout, formatTree(els, pkg, "", 70))
+		}
+		time.Sleep(600 * time.Millisecond)
+	}
 }
 
 // ---- input -----------------------------------------------------------------
 
 type tapIn struct {
-	X int `json:"x" jsonschema:"device-pixel x"`
-	Y int `json:"y" jsonschema:"device-pixel y"`
+	X         int  `json:"x" jsonschema:"device-pixel x"`
+	Y         int  `json:"y" jsonschema:"device-pixel y"`
+	NoObserve bool `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
 }
 
 func (p *phone) tap(ctx context.Context, _ *mcp.CallToolRequest, in tapIn) (*mcp.CallToolResult, any, error) {
-	if _, err := p.sh(ctx, fmt.Sprintf("input tap %d %d", in.X, in.Y)); err != nil {
-		return nil, nil, err
-	}
-	return text(fmt.Sprintf("tapped (%d,%d)", in.X, in.Y)), nil, nil
+	return p.act(ctx, fmt.Sprintf("input tap %d %d", in.X, in.Y), fmt.Sprintf("tapped (%d,%d)", in.X, in.Y), in.NoObserve)
 }
 
 type tapTextIn struct {
-	Query string `json:"query" jsonschema:"text, description or resource id to look for"`
-	Index int    `json:"index,omitempty" jsonschema:"which match to tap when several match (0-based, default 0)"`
+	Query     string `json:"query" jsonschema:"text, description or resource id to look for"`
+	Index     int    `json:"index,omitempty" jsonschema:"which match to tap when several match (0-based, default 0)"`
+	NoObserve bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
 }
 
 func (p *phone) tapText(ctx context.Context, _ *mcp.CallToolRequest, in tapTextIn) (*mcp.CallToolResult, any, error) {
+	if _, err := p.ensureAwake(ctx); err != nil {
+		return nil, nil, err
+	}
 	els, _, err := p.dumpUI(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	q := strings.ToLower(strings.TrimSpace(in.Query))
-	if q == "" {
-		return nil, nil, errors.New("query is empty")
-	}
-	var matches []element
-	for _, e := range els {
-		if strings.Contains(strings.ToLower(e.Label), q) || strings.EqualFold(e.ID, q) {
-			matches = append(matches, e)
-		}
-	}
-	// Exact label matches first, then tappable ones, then smaller (more specific) elements.
-	sort.SliceStable(matches, func(i, j int) bool {
-		ei, ej := strings.EqualFold(matches[i].Label, q), strings.EqualFold(matches[j].Label, q)
-		if ei != ej {
-			return ei
-		}
-		if matches[i].Clickable != matches[j].Clickable {
-			return matches[i].Clickable
-		}
-		return matches[i].Area < matches[j].Area
-	})
-	if len(matches) == 0 {
-		return nil, nil, fmt.Errorf("nothing on screen matches %q; call ui_tree to see what is there", in.Query)
-	}
-	if in.Index < 0 || in.Index >= len(matches) {
-		return nil, nil, fmt.Errorf("index %d out of range: %d matches", in.Index, len(matches))
-	}
-	e := matches[in.Index]
-	if _, err := p.sh(ctx, fmt.Sprintf("input tap %d %d", e.X, e.Y)); err != nil {
+	e, note, err := pick(findMatches(els, in.Query), in.Query, in.Index)
+	if err != nil {
 		return nil, nil, err
 	}
-	msg := fmt.Sprintf("tapped %q at (%d,%d)", e.Label, e.X, e.Y)
-	if len(matches) > 1 {
-		msg += fmt.Sprintf("; %d other matches (use index to pick another)", len(matches)-1)
+	return p.act(ctx, fmt.Sprintf("input tap %d %d", e.X, e.Y),
+		fmt.Sprintf("tapped %q at (%d,%d)%s", e.Label, e.X, e.Y, note), in.NoObserve)
+}
+
+type longPressIn struct {
+	Query      string `json:"query,omitempty" jsonschema:"element to long-press (text, description or id); or give x and y"`
+	Index      int    `json:"index,omitempty" jsonschema:"which match when several match (0-based)"`
+	X          int    `json:"x,omitempty"`
+	Y          int    `json:"y,omitempty"`
+	DurationMs int    `json:"duration_ms,omitempty" jsonschema:"press length (default 800)"`
+	NoObserve  bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
+}
+
+func (p *phone) longPress(ctx context.Context, _ *mcp.CallToolRequest, in longPressIn) (*mcp.CallToolResult, any, error) {
+	if _, err := p.ensureAwake(ctx); err != nil {
+		return nil, nil, err
 	}
-	return text(msg), nil, nil
+	x, y, what := in.X, in.Y, fmt.Sprintf("(%d,%d)", in.X, in.Y)
+	if in.Query != "" {
+		els, _, err := p.dumpUI(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		e, note, err := pick(findMatches(els, in.Query), in.Query, in.Index)
+		if err != nil {
+			return nil, nil, err
+		}
+		x, y, what = e.X, e.Y, fmt.Sprintf("%q at (%d,%d)%s", e.Label, e.X, e.Y, note)
+	} else if x == 0 && y == 0 {
+		return nil, nil, errors.New("give a query or x and y")
+	}
+	d := in.DurationMs
+	if d <= 0 {
+		d = 800
+	}
+	return p.act(ctx, fmt.Sprintf("input swipe %d %d %d %d %d", x, y, x, y, d), "long-pressed "+what, in.NoObserve)
 }
 
 type swipeIn struct {
@@ -407,6 +596,34 @@ type swipeIn struct {
 	X2         int    `json:"x2,omitempty"`
 	Y2         int    `json:"y2,omitempty"`
 	DurationMs int    `json:"duration_ms,omitempty" jsonschema:"gesture duration (default 300)"`
+	NoObserve  bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
+}
+
+// scrollCmd builds the swipe for scrolling content in a direction.
+func (p *phone) scrollCmd(ctx context.Context, direction string, durationMs int) (string, error) {
+	size, err := p.sh(ctx, "wm size | tail -1 | sed 's/.*: //'")
+	if err != nil {
+		return "", err
+	}
+	var w, h int
+	if _, err := fmt.Sscanf(size, "%dx%d", &w, &h); err != nil {
+		return "", fmt.Errorf("screen size %q: %w", size, err)
+	}
+	cx, cy := w/2, h/2
+	var x1, y1, x2, y2 int
+	switch strings.ToLower(direction) {
+	case "up", "":
+		x1, y1, x2, y2 = cx, h*7/10, cx, h*3/10
+	case "down":
+		x1, y1, x2, y2 = cx, h*3/10, cx, h*7/10
+	case "left":
+		x1, y1, x2, y2 = w*8/10, cy, w*2/10, cy
+	case "right":
+		x1, y1, x2, y2 = w*2/10, cy, w*8/10, cy
+	default:
+		return "", fmt.Errorf("unknown direction %q (up/down/left/right)", direction)
+	}
+	return fmt.Sprintf("input swipe %d %d %d %d %d", x1, y1, x2, y2, durationMs), nil
 }
 
 func (p *phone) swipe(ctx context.Context, _ *mcp.CallToolRequest, in swipeIn) (*mcp.CallToolResult, any, error) {
@@ -414,38 +631,79 @@ func (p *phone) swipe(ctx context.Context, _ *mcp.CallToolRequest, in swipeIn) (
 	if d <= 0 {
 		d = 300
 	}
-	x1, y1, x2, y2 := in.X1, in.Y1, in.X2, in.Y2
-	if x1 == 0 && y1 == 0 && x2 == 0 && y2 == 0 {
-		size, err := p.sh(ctx, "wm size | tail -1 | sed 's/.*: //'")
+	if in.X1 == 0 && in.Y1 == 0 && in.X2 == 0 && in.Y2 == 0 {
+		if in.Direction == "" {
+			return nil, nil, errors.New("give a direction (up/down/left/right) or x1,y1,x2,y2")
+		}
+		cmd, err := p.scrollCmd(ctx, in.Direction, d)
 		if err != nil {
 			return nil, nil, err
 		}
-		var w, h int
-		if _, err := fmt.Sscanf(size, "%dx%d", &w, &h); err != nil {
-			return nil, nil, fmt.Errorf("screen size %q: %w", size, err)
-		}
-		cx, cy := w/2, h/2
-		switch strings.ToLower(in.Direction) {
-		case "up":
-			x1, y1, x2, y2 = cx, h*7/10, cx, h*3/10
-		case "down":
-			x1, y1, x2, y2 = cx, h*3/10, cx, h*7/10
-		case "left":
-			x1, y1, x2, y2 = w*8/10, cy, w*2/10, cy
-		case "right":
-			x1, y1, x2, y2 = w*2/10, cy, w*8/10, cy
-		default:
-			return nil, nil, errors.New("give a direction (up/down/left/right) or x1,y1,x2,y2")
-		}
+		return p.act(ctx, cmd, "scrolled "+in.Direction, in.NoObserve)
 	}
-	if _, err := p.sh(ctx, fmt.Sprintf("input swipe %d %d %d %d %d", x1, y1, x2, y2, d)); err != nil {
+	return p.act(ctx, fmt.Sprintf("input swipe %d %d %d %d %d", in.X1, in.Y1, in.X2, in.Y2, d),
+		fmt.Sprintf("swiped (%d,%d) → (%d,%d)", in.X1, in.Y1, in.X2, in.Y2), in.NoObserve)
+}
+
+type scrollToIn struct {
+	Query     string `json:"query" jsonschema:"text, description or id to bring on screen"`
+	Direction string `json:"direction,omitempty" jsonschema:"which way to scroll the content: up (default, reveals content below), down, left, right"`
+	MaxSwipes int    `json:"max_swipes,omitempty" jsonschema:"give up after this many swipes (default 8, max 30)"`
+	Tap       bool   `json:"tap,omitempty" jsonschema:"tap the element once found"`
+	NoObserve bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
+}
+
+func (p *phone) scrollTo(ctx context.Context, _ *mcp.CallToolRequest, in scrollToIn) (*mcp.CallToolResult, any, error) {
+	if strings.TrimSpace(in.Query) == "" {
+		return nil, nil, errors.New("query is empty")
+	}
+	if _, err := p.ensureAwake(ctx); err != nil {
 		return nil, nil, err
 	}
-	return text(fmt.Sprintf("swiped (%d,%d) → (%d,%d)", x1, y1, x2, y2)), nil, nil
+	cmd, err := p.scrollCmd(ctx, in.Direction, 350)
+	if err != nil {
+		return nil, nil, err
+	}
+	maxSwipes := in.MaxSwipes
+	if maxSwipes <= 0 {
+		maxSwipes = 8
+	}
+	maxSwipes = min(maxSwipes, 30)
+	prev := ""
+	for swipes := 0; ; swipes++ {
+		els, pkg, err := p.dumpUI(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if m := findMatches(els, in.Query); len(m) > 0 {
+			e := m[0]
+			msg := fmt.Sprintf("found %q at (%d,%d) after %d swipes", e.Label, e.X, e.Y, swipes)
+			if in.Tap {
+				return p.act(ctx, fmt.Sprintf("input tap %d %d", e.X, e.Y), msg+"; tapped it", in.NoObserve)
+			}
+			if in.NoObserve {
+				return text(msg), nil, nil
+			}
+			return text(msg + "\n\n--- screen now ---\n" + formatTree(els, pkg, "", 70)), nil, nil
+		}
+		sig := formatTree(els, pkg, "", 0)
+		if sig == prev {
+			return nil, nil, fmt.Errorf("reached the end of the list after %d swipes without finding %q", swipes, in.Query)
+		}
+		if swipes >= maxSwipes {
+			return nil, nil, fmt.Errorf("%q not found after %d swipes", in.Query, swipes)
+		}
+		prev = sig
+		if _, err := p.sh(ctx, cmd); err != nil {
+			return nil, nil, err
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 type typeIn struct {
-	Text string `json:"text" jsonschema:"ASCII text to type"`
+	Text      string `json:"text" jsonschema:"ASCII text to type"`
+	NoObserve bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
 }
 
 func (p *phone) typeText(ctx context.Context, _ *mcp.CallToolRequest, in typeIn) (*mcp.CallToolResult, any, error) {
@@ -457,10 +715,63 @@ func (p *phone) typeText(ctx context.Context, _ *mcp.CallToolRequest, in typeIn)
 	// `input text` treats %s as a space; quote everything else for the device shell.
 	arg := strings.ReplaceAll(in.Text, " ", "%s")
 	arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
-	if _, err := p.sh(ctx, "input text "+arg); err != nil {
+	return p.act(ctx, "input text "+arg, fmt.Sprintf("typed %d characters", len(in.Text)), in.NoObserve)
+}
+
+type clearFieldIn struct {
+	NoObserve bool `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
+}
+
+func (p *phone) clearField(ctx context.Context, _ *mcp.CallToolRequest, in clearFieldIn) (*mcp.CallToolResult, any, error) {
+	if _, err := p.ensureAwake(ctx); err != nil {
 		return nil, nil, err
 	}
-	return text(fmt.Sprintf("typed %d characters", len(in.Text))), nil, nil
+	els, _, err := p.dumpUI(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	isField := func(e element) bool {
+		return strings.Contains(e.Class, "Edit") || strings.Contains(e.Class, "AutoComplete")
+	}
+	// Prefer the focused field; otherwise the only field holding text (search
+	// boxes often drop focus once results appear but keep their text).
+	var target *element
+	for i, e := range els {
+		if e.Focused && isField(e) {
+			target = &els[i]
+			break
+		}
+	}
+	refocus := false
+	if target == nil {
+		var withText []int
+		for i, e := range els {
+			if isField(e) && (e.TextLen > 0 || e.Password) {
+				withText = append(withText, i)
+			}
+		}
+		switch len(withText) {
+		case 0:
+			return nil, nil, errors.New("no text field with content on screen; tap the field first")
+		case 1:
+			target, refocus = &els[withText[0]], true
+		default:
+			return nil, nil, errors.New("several text fields have content; tap the one to clear first")
+		}
+	}
+	n := target.TextLen
+	if target.Password {
+		n = 64 // length is hidden; delete generously
+	}
+	if n == 0 {
+		return text("field is already empty"), nil, nil
+	}
+	n = min(n+2, 500)
+	cmd := "input keyevent KEYCODE_MOVE_END " + strings.TrimSpace(strings.Repeat("KEYCODE_DEL ", n))
+	if refocus {
+		cmd = fmt.Sprintf("input tap %d %d; sleep 0.3; %s", target.X, target.Y, cmd)
+	}
+	return p.act(ctx, cmd, fmt.Sprintf("cleared the field (%d deletes)", n), in.NoObserve)
 }
 
 var keyNames = map[string]string{
@@ -474,8 +785,9 @@ var keyNames = map[string]string{
 var keycodeRE = regexp.MustCompile(`^KEYCODE_[A-Z0-9_]+$`)
 
 type keyIn struct {
-	Key    string `json:"key" jsonschema:"key name such as home, back, enter, or a KEYCODE_* constant"`
-	Repeat int    `json:"repeat,omitempty" jsonschema:"press this many times (default 1, max 50)"`
+	Key       string `json:"key" jsonschema:"key name such as home, back, enter, or a KEYCODE_* constant"`
+	Repeat    int    `json:"repeat,omitempty" jsonschema:"press this many times (default 1, max 50)"`
+	NoObserve bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
 }
 
 func (p *phone) key(ctx context.Context, _ *mcp.CallToolRequest, in keyIn) (*mcp.CallToolResult, any, error) {
@@ -487,10 +799,16 @@ func (p *phone) key(ctx context.Context, _ *mcp.CallToolRequest, in keyIn) (*mcp
 		}
 	}
 	n := min(max(in.Repeat, 1), 50)
-	if _, err := p.sh(ctx, "input keyevent "+strings.TrimSpace(strings.Repeat(code+" ", n))); err != nil {
-		return nil, nil, err
+	cmd := "input keyevent " + strings.TrimSpace(strings.Repeat(code+" ", n))
+	msg := fmt.Sprintf("pressed %s ×%d", code, n)
+	if code == "KEYCODE_SLEEP" || code == "KEYCODE_POWER" || code == "KEYCODE_WAKEUP" {
+		// Don't auto-wake around power keys; that would undo them.
+		if _, err := p.sh(ctx, cmd); err != nil {
+			return nil, nil, err
+		}
+		return text(msg), nil, nil
 	}
-	return text(fmt.Sprintf("pressed %s ×%d", code, n)), nil, nil
+	return p.act(ctx, cmd, msg, in.NoObserve)
 }
 
 // ---- apps ------------------------------------------------------------------
@@ -541,12 +859,14 @@ var appAliases = map[string]string{
 	"messages": "com.google.android.apps.messaging", "phone": "com.google.android.dialer",
 	"photos": "com.google.android.apps.photos", "camera": "com.oplus.camera", "settings": "com.android.settings",
 	"whatsapp": "com.whatsapp", "calendar": "com.google.android.calendar", "drive": "com.google.android.apps.docs",
+	"blinkit": "com.grofers.customerapp",
 }
 
 var pkgRE = regexp.MustCompile(`^[A-Za-z][\w]*(\.[A-Za-z_][\w]*)+$`)
 
 type openAppIn struct {
-	App string `json:"app" jsonschema:"package name (com.example.app) or a common app name"`
+	App       string `json:"app" jsonschema:"package name (com.example.app) or a common app name"`
+	NoObserve bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
 }
 
 func (p *phone) openApp(ctx context.Context, _ *mcp.CallToolRequest, in openAppIn) (*mcp.CallToolResult, any, error) {
@@ -578,9 +898,16 @@ func (p *phone) openApp(ctx context.Context, _ *mcp.CallToolRequest, in openAppI
 			return nil, nil, fmt.Errorf("%q is ambiguous, pass one of: %s", in.App, strings.Join(hits, ", "))
 		}
 	}
+	if _, err := p.ensureAwake(ctx); err != nil {
+		return nil, nil, err
+	}
 	out, err := p.sh(ctx, "monkey -p "+pkg+" -c android.intent.category.LAUNCHER 1 2>&1")
 	if err != nil || strings.Contains(out, "No activities found") || strings.Contains(out, "aborted") {
 		return nil, nil, fmt.Errorf("could not open %s: %s", pkg, strings.TrimSpace(out))
 	}
-	return text("opened " + pkg), nil, nil
+	if in.NoObserve {
+		return text("opened " + pkg), nil, nil
+	}
+	time.Sleep(1500 * time.Millisecond) // app launch takes longer than a tap
+	return p.act(ctx, "", "opened "+pkg, false)
 }
