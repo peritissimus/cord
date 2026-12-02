@@ -22,6 +22,7 @@ Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► si
 |---|---|---|
 | `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go. Watches adb for the phone, pushes the proxy, sets up the forward, the TUN and the network service, health-checks them, and tears everything down on unplug or failure. |
 | `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app: status, live speed with a traffic chart, data used, Pause/Resume, Reconnect, setup hints. |
+| `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server so an AI agent can see and operate the phone over the same adb connection. |
 | Status API | — | `GET http://127.0.0.1:9091/status`, `POST /pause`, `/resume`, `/restart`. |
 | Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/> (every live connection). |
 
@@ -36,7 +37,7 @@ Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► si
 
 ## Install
 
-Requires an Apple Silicon Mac on macOS 14+, an arm64 Android phone, Go 1.25+, Xcode (Swift 6), `adb` (`brew install --cask android-platform-tools`) and `rsvg-convert` (`brew install librsvg`).
+Requires an Apple Silicon Mac on macOS 14+, an arm64 Android phone, Go 1.26+, Xcode (Swift 6), `adb` (`brew install --cask android-platform-tools`) and `rsvg-convert` (`brew install librsvg`).
 
 ```bash
 make install     # fetch sing-box, build cordd + Cord.app, install launchd jobs (asks for sudo)
@@ -49,6 +50,26 @@ make status      # JSON status
 make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/cord)
 make uninstall
 ```
+
+## Phone control for AI agents (MCP)
+
+`cordd mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It runs as your user, never as root, and is separate from the tethering daemon. Register it with Claude Code:
+
+```bash
+claude mcp add --scope user cord -- /usr/local/lib/cord/cordd mcp
+```
+
+| Tool | What it does |
+|---|---|
+| `device_info` | Model, Android version, battery, network type and signal, storage, screen state, app in front |
+| `screenshot` | Screen as a downscaled JPEG, plus the factor to convert to device pixels |
+| `ui_tree` | On-screen elements (text, descriptions, ids) with exact tap centres; cheaper and more precise than a screenshot |
+| `tap`, `tap_text` | Tap coordinates, or find an element by its text and tap it |
+| `swipe` | Swipe between points, or scroll up/down/left/right |
+| `type_text`, `key` | Type ASCII into the focused field; press home, back, enter, volume, power… |
+| `list_apps`, `open_app` | List packages; open an app by package or common name |
+
+The server's instructions tell agents never to type passwords, PINs or payment details, and to confirm before sending messages, buying, deleting or changing account settings. There is deliberately no raw shell tool.
 
 ## Limits
 
