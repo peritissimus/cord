@@ -9,6 +9,7 @@
 //	daemon     run the supervisor (root, started by launchd)
 //	status     print the daemon's status as JSON
 //	mcp        MCP server (stdio) for operating the phone; runs as the user
+//	mcp-register  add cord to Claude Code and/or Codex (-claude, -codex, -remove)
 //	install    install daemon, Cord.app and launchd jobs (run with sudo)
 //	uninstall  remove them (run with sudo)
 package main
@@ -48,6 +49,8 @@ func main() {
 		err = printStatus()
 	case "mcp":
 		err = runMCP()
+	case "mcp-register":
+		err = mcpRegister(os.Args[2:])
 	case "install":
 		err = install()
 	case "uninstall":
@@ -62,6 +65,6 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cordd daemon|status|mcp|install|uninstall")
+	fmt.Fprintln(os.Stderr, "usage: cordd daemon|status|mcp|mcp-register|install|uninstall")
 	os.Exit(2)
 }

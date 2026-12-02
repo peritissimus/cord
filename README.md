@@ -53,11 +53,14 @@ make uninstall
 
 ## Phone control for AI agents (MCP)
 
-`cordd mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It runs as your user, never as root, and is separate from the tethering daemon. Register it with Claude Code:
+`cordd mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It runs as your user, never as root, and is separate from the tethering daemon. Register it with every installed client (Claude Code and Codex):
 
 ```bash
-claude mcp add --scope user cord -- /usr/local/lib/cord/cordd mcp
+make mcp-register          # or: build/cordd mcp-register [-claude] [-codex]
+make mcp-unregister        # remove it again
 ```
+
+Run it without sudo: client configs live in your home directory. Claude Code gets a user-scope server; Codex gets an `[mcp_servers.cord]` entry in `~/.codex/config.toml`. Both clients ask before each tool call by default. In `codex exec`, where nothing can ask, approve tools yourself with `approval_mode = "approve"` under `[mcp_servers.cord.tools.<tool>]` if you want them to run unattended.
 
 | Tool | What it does |
 |---|---|

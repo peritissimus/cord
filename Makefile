@@ -2,7 +2,7 @@ SING_BOX_VERSION ?= 1.14.7
 RELEASES := https://github.com/SagerNet/sing-box/releases/download/v$(SING_BOX_VERSION)
 APP := build/Cord.app
 
-.PHONY: all deps daemon app icon install uninstall status logs clean
+.PHONY: all deps daemon app icon install uninstall status logs clean mcp-register mcp-unregister
 
 all: deps daemon app
 
@@ -50,6 +50,13 @@ app: icon
 ## install: daemon + Cord.app + launchd jobs (asks for sudo)
 install: all
 	sudo build/cordd install
+
+## mcp-register: add Cord's phone-control MCP server to Claude Code and Codex (no sudo)
+mcp-register:
+	build/cordd mcp-register
+
+mcp-unregister:
+	build/cordd mcp-register -remove
 
 uninstall: daemon
 	sudo build/cordd uninstall

@@ -131,6 +131,7 @@ func install() error {
 
 	fmt.Println("Cord installed. Plug in the phone (USB debugging on, USB mode: File transfer).")
 	fmt.Println("Logs:", varDir)
+	fmt.Println("Phone control for AI agents: run `cordd mcp-register` (without sudo) to add it to Claude Code and Codex.")
 	return nil
 }
 
