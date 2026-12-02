@@ -46,6 +46,8 @@
   <rect x="101.5" y="101.5" width="821" height="821" rx="185" fill="none"
         stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="3"/>
 
+  <!-- Mark: bbox (223..774, 219..776) centred on the tile and scaled for even margins -->
+  <g transform="translate(512 512) scale(0.86) translate(-498.5 -497.5)">
   <!-- Mark -->
   <g filter="url(#lift)" fill="none" stroke="url(#mark)" stroke-width="42"
      stroke-linecap="round" stroke-linejoin="round">
@@ -61,4 +63,5 @@
   <circle cx="712" cy="340" r="150" fill="url(#ledGlow)"/>
   <circle cx="712" cy="340" r="62" fill="url(#led)"/>
   <circle cx="712" cy="340" r="62" fill="none" stroke="#0F1114" stroke-opacity="0.35" stroke-width="4"/>
+  </g>
 </svg>
