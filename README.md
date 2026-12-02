@@ -2,7 +2,7 @@
 
 <h1 align="center">Cord</h1>
 
-<p align="center">Plug an Android phone into your Mac and get its mobile internet.<br>No phone app, no root, no kernel extension.</p>
+<p align="center">Plug an Android phone into your Mac and get its mobile internet.<br>No phone app, no root, no kernel extension.<br>And let AI coding agents see and operate the phone over the same cable.</p>
 
 ## Why
 
@@ -53,32 +53,91 @@ make uninstall
 
 ## Phone control for AI agents (MCP)
 
-`cordd mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It runs as your user, never as root, and is separate from the tethering daemon. Register it with every installed client (Claude Code and Codex):
+Once the phone is on the cable with USB debugging allowed, an agent on the Mac can reach it through `adb`. Driving it with raw `adb` commands and screenshots works, but badly: the agent guesses tap positions from images, a swipe meant for the lock screen types into a text box, Back closes the app instead of a menu, and a sleeping phone returns a black screenshot. `cordd mcp` gives the agent what those mistakes showed it was missing.
+
+- **Named buttons, not pixels.** `ui_tree` reads Android's own description of the screen (`uiautomator dump`) and lists each element with its label and tap centre, so the agent taps "About device" rather than `(571, 2233)`.
+- **See the result of every action.** Each tap, swipe, keypress or app launch returns the screen as it looks afterwards. No second call to check.
+- **Handle a real phone.** Tools wake the screen if it's asleep, `wait_for` waits while an app loads, and `scroll_to` scrolls until something comes into view and stops at the end of a list.
+
+It is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, built with the official Go SDK. It runs as your user, never as root, and is separate from the tethering daemon: it only needs `adb`, so it works whether or not tethering is active.
+
+### Register it
 
 ```bash
-make mcp-register          # or: build/cordd mcp-register [-claude] [-codex]
+make mcp-register          # every installed client (Claude Code, Codex)
+build/cordd mcp-register -claude    # or just one: -claude / -codex
 make mcp-unregister        # remove it again
 ```
 
-Run it without sudo: client configs live in your home directory. Claude Code gets a user-scope server; Codex gets an `[mcp_servers.cord]` entry in `~/.codex/config.toml`. Both clients ask before each tool call by default. In `codex exec`, where nothing can ask, approve tools yourself with `approval_mode = "approve"` under `[mcp_servers.cord.tools.<tool>]` if you want them to run unattended.
+Run it without sudo, since client configs live in your home directory. It uses each client's own CLI: Claude Code gets a user-scope server (`claude mcp add --scope user`), Codex gets `[mcp_servers.cord]` in `~/.codex/config.toml` (`codex mcp add`). Start a new session in the client afterwards.
+
+For any other MCP client, point it at the binary:
+
+```json
+{
+  "mcpServers": {
+    "cord": { "command": "/usr/local/lib/cord/cordd", "args": ["mcp"] }
+  }
+}
+```
+
+### Tools
 
 | Tool | What it does |
 |---|---|
-| `device_info` | Model, Android version, battery, network type and signal, storage, screen state, app in front |
-| `screenshot` | Screen as a downscaled JPEG, plus the factor to convert to device pixels |
-| `ui_tree` | On-screen elements (text, descriptions, ids) with exact tap centres; cheaper and more precise than a screenshot |
-| `wait_for` | Wait until an element appears (or disappears) instead of sleeping while an app loads |
-| `tap`, `tap_text`, `long_press` | Tap or long-press coordinates, or find an element by its text and press it |
-| `swipe`, `scroll_to` | Swipe or scroll; scroll until an element is on screen (optionally tapping it), stopping at the end of the list |
-| `type_text`, `clear_field`, `key` | Type ASCII into the focused field, empty a field, press home, back, enter, volume, power… |
-| `list_apps`, `open_app` | List packages; open an app by package or common name |
+| `device_info` | Model, Android version, operator, network type and signal, battery and charging, storage, screen state, app in front |
+| `ui_tree` | On-screen elements with labels, ids and tap centres; cheaper and more precise than a screenshot. Optional `filter` |
+| `screenshot` | Screen as a downscaled JPEG, plus the factor to convert image pixels to device pixels |
+| `wait_for` | Wait until an element appears (or with `gone`, disappears), up to `timeout_s` |
+| `tap_text`, `tap` | Tap an element found by label, description or id (best match first, `index` for others), or tap coordinates |
+| `long_press` | Long-press by query or coordinates (menus, selection, drag handles) |
+| `scroll_to` | Scroll until a match is on screen; `tap: true` taps it once found |
+| `swipe` | Scroll by `direction`, or swipe between two points |
+| `type_text`, `clear_field` | Type ASCII into the focused field; empty a field (falls back to the one field holding text) |
+| `key` | home, back, recents, enter, delete, tab, escape, power, wake, sleep, volume, or any `KEYCODE_*` |
+| `open_app`, `list_apps` | Open an app by package or common name (chrome, gemini, settings…); list packages |
 
-Every action returns the screen as it looks afterwards (pass `no_observe` to skip), so an agent sees the result of a tap without a second call. Tools wake the screen first if the phone is asleep. Password fields are masked in `ui_tree`, so their contents never leave the phone.
+Action tools accept `no_observe: true` to skip returning the screen. All coordinates are device pixels.
 
-The server's instructions tell agents never to type passwords, PINs or payment details, and to confirm before sending messages, buying, deleting or changing account settings. There is deliberately no raw shell tool.
+### What the agent sees
+
+`ui_tree` on the Settings app (trimmed):
+
+```
+app: com.android.settings
+(247,886) "Wi-Fi" TextView #title [tap]
+(633,886) "Off" TextView #coui_statusText1 [tap]
+(571,1030) "Mobile network" TextView #title [tap]
+(285,1174) "Bluetooth" TextView #title [tap]
+(444,209) "Search" AutoCompleteTextView #search_src_text [tap,focused]
+```
+
+Asked to *open Settings, go to About device and read the Android version*, a fresh Claude Code session needed three calls: `open_app("settings")` → `scroll_to("About device", tap=true)` → `key("home")`, reading "Android 13" from the screen returned by the second.
+
+### Safety
+
+The phone holds your accounts, so the server stays narrow:
+
+- No general shell tool: only the fixed set above.
+- Password fields are masked in `ui_tree` (`•••• (password field)`), so their contents never leave the phone.
+- The server's instructions tell agents never to type passwords, PINs, OTPs or payment details, and to confirm with you before sending messages, buying, deleting, or changing account settings.
+- Clients ask before each tool call by default. `codex exec` cannot ask, so tool calls there fail unless you approve specific tools yourself (`approval_mode = "approve"` under `[mcp_servers.cord.tools.<tool>]`); approving the read-only ones (`device_info`, `ui_tree`, `screenshot`, `wait_for`, `list_apps`) is the cautious choice.
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| "no phone connected over adb" | Check the cable, USB debugging, and that `adb devices` lists the phone. |
+| "not authorised" | Unlock the phone and accept **Allow USB debugging**. |
+| Phone disappears from `adb` | Its USB mode is set to **USB tethering**, which hides adb on many phones. Switch it to File transfer or Charging only; Cord does the tethering itself. |
+| Black screenshot or empty `ui_tree` | Banking apps and password screens block capture; use the phone directly there. Animations can also briefly block the UI dump, so retry. |
+| Client shows the server as failed | `/usr/local/lib/cord/cordd` is older than this feature: run `sudo build/cordd install`, then re-run `make mcp-register`. |
+| New tools don't appear | Start a new client session; servers load at session start. |
 
 ## Limits
 
 - ICMP (`ping`) isn't carried. UDP goes over TCP, so it works but is less efficient (calls, games, QUIC).
 - Speed depends on the phone's mobile signal, not on USB.
+- Agents can only type ASCII through `adb` (no emoji, ₹ or Indic scripts yet).
+- Screens that block capture (banking apps, PIN entry) are invisible to `screenshot` and `ui_tree`.
 - Tested with a Realme RMX3241 (Android 13) and macOS on Apple Silicon.
