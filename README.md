@@ -1,0 +1,55 @@
+# usb-tether
+
+Plug an Android phone into a Mac over USB and get the phone's mobile internet. No phone app, no root, no kernel extension.
+
+## Why
+
+Most Android phones do USB tethering with RNDIS, a Microsoft protocol macOS doesn't support. Some phones can switch to NCM, which macOS does support, but many vendor builds (Realme, OPPO, OnePlus…) ignore that setting. This tool does what EasyTether does, using open-source parts:
+
+```
+Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► sing-box on phone ─► mobile data
+```
+
+- The phone side is [sing-box](https://github.com/SagerNet/sing-box) started from `adb shell` in `/data/local/tmp`. The adb shell user can use the network, so no app or root is needed.
+- The Mac side is sing-box in TUN mode, sending all traffic to that proxy. DNS is answered through the phone, and UDP is carried over TCP.
+- The TUN is registered with SystemConfiguration as a network service with its own DNS server, the way VPN clients do it, so the Mac stays online with Wi-Fi turned off.
+
+## Pieces
+
+| Component | Runs as | What it does |
+|---|---|---|
+| `usbtether daemon` | root (LaunchDaemon) | Watches adb for the phone, pushes the proxy, sets up the forward, the TUN and the network service, health-checks them, and tears everything down on unplug or failure. |
+| `usbtether menubar` | user (LaunchAgent) | 📱 menu bar item: state, live speed, data used, Pause/Resume, Reconnect, dashboard. |
+| sing-box Clash API | — | Dashboard at <http://127.0.0.1:9090/ui/> (live connections and traffic). |
+| Status API | — | `GET http://127.0.0.1:9091/status`, `POST /pause`, `/resume`, `/restart`. |
+
+The daemon runs `adb` as your user, so your existing `~/.android` keys are used. The binaries are installed root-owned in `/usr/local/lib/usbtether`, so nothing in your home directory runs as root.
+
+## Phone setup (once)
+
+1. Enable Developer options and turn on **USB debugging**.
+2. Plug in and accept **Allow USB debugging** (tick "always allow").
+3. Set the USB mode to **File transfer**, not USB tethering. If the phone has **Default USB configuration** in Developer options, set it to File transfer too.
+4. Mobile data on.
+
+## Install
+
+Requires Go 1.25+, `adb` (`brew install --cask android-platform-tools`) and an Apple Silicon Mac with an arm64 phone.
+
+```bash
+make install     # downloads sing-box, builds, installs launchd jobs (asks for sudo)
+```
+
+From then on, plug in the phone and it connects. Unplug it and the Mac falls back to Wi-Fi.
+
+```bash
+make status      # JSON status
+make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/usbtether)
+make uninstall
+```
+
+## Limits
+
+- ICMP (`ping`) isn't carried. UDP goes over TCP, so it works but is less efficient (calls, games, QUIC).
+- Speed depends on the phone's mobile signal, not on USB.
+- Tested with a Realme RMX3241 (Android 13) and macOS on Apple Silicon.

@@ -1,0 +1,6 @@
+# Downloaded / built binaries (fetch with `make deps`, build with `make build`)
+/bin/
+/assets/
+/dist/
+*.log
+.DS_Store

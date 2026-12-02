@@ -1,0 +1,421 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+)
+
+//go:embed configs/phone.json
+var phoneConfig []byte
+
+//go:embed configs/mac.json
+var macConfig []byte
+
+// Status is what the daemon reports on /status (and what the menu bar shows).
+type Status struct {
+	State       string    `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, paused, error
+	Message     string    `json:"message"`
+	Device      string    `json:"device,omitempty"`
+	Since       time.Time `json:"since"`
+	UpTotal     int64     `json:"up_total"`
+	DownTotal   int64     `json:"down_total"`
+	UpRate      int64     `json:"up_rate"`   // bytes/s
+	DownRate    int64     `json:"down_rate"` // bytes/s
+	Connections int       `json:"connections"`
+}
+
+type session struct {
+	serial   string
+	phoneCmd *exec.Cmd
+	macCmd   *exec.Cmd
+	dead     chan struct{}
+	deadOnce sync.Once
+	why      string
+	macDone  chan struct{}
+}
+
+func (s *session) markDead(why string) {
+	s.deadOnce.Do(func() { s.why = why; close(s.dead) })
+}
+
+type daemon struct {
+	adb     *ADB
+	singBox string
+	phoneSB string
+
+	mu     sync.Mutex
+	st     Status
+	paused bool
+
+	sess       *session
+	restartReq bool
+	retryAfter time.Time
+	lastHealth time.Time
+	healthFail int
+	lastStats  time.Time
+	kick       chan struct{}
+}
+
+func runDaemon(args []string) error {
+	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
+	username := fs.String("user", os.Getenv("SUDO_USER"), "desktop user whose adb keys to use")
+	lib := fs.String("lib", libDir, "directory with sing-box binaries")
+	_ = fs.Parse(args)
+
+	if os.Geteuid() != 0 {
+		return errors.New("daemon must run as root (it creates the TUN interface)")
+	}
+	if err := os.MkdirAll(varDir, 0o755); err != nil {
+		return err
+	}
+	a, err := newADB(*username)
+	if err != nil {
+		return err
+	}
+	d := &daemon{
+		adb:     a,
+		singBox: filepath.Join(*lib, "sing-box"),
+		phoneSB: filepath.Join(*lib, "sing-box-android"),
+		kick:    make(chan struct{}, 1),
+	}
+	d.set("waiting", "Waiting for phone", "")
+
+	// Clean up anything a previous crashed run left behind.
+	unpublishService()
+	_ = exec.Command("/usr/bin/pkill", "-f", filepath.Join(*lib, "sing-box")+" run").Run()
+
+	go d.serveAPI()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		d.step(ctx)
+		select {
+		case <-ctx.Done():
+			d.teardown(context.Background())
+			log.Print("stopped")
+			return nil
+		case <-tick.C:
+		case <-d.kick:
+		}
+	}
+}
+
+func (d *daemon) set(state, msg, dev string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.st.State != state || d.st.Message != msg {
+		log.Printf("%s: %s", state, msg)
+		d.st.Since = time.Now()
+	}
+	d.st.State, d.st.Message, d.st.Device = state, msg, dev
+	if state != "connected" {
+		d.st.UpRate, d.st.DownRate, d.st.Connections = 0, 0, 0
+	}
+}
+
+func (d *daemon) poke() {
+	select {
+	case d.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (d *daemon) step(ctx context.Context) {
+	d.mu.Lock()
+	paused, restart := d.paused, d.restartReq
+	d.restartReq = false
+	d.mu.Unlock()
+	if restart {
+		if s := d.sess; s != nil {
+			s.markDead("restart requested")
+		}
+		d.retryAfter = time.Time{}
+	}
+	if paused {
+		if d.sess != nil {
+			d.teardown(ctx)
+		}
+		d.set("paused", "Paused, using normal networking", "")
+		return
+	}
+
+	devs, err := d.adb.devices(ctx)
+	if err != nil {
+		d.set("error", "adb not responding: "+err.Error(), "")
+		return
+	}
+
+	if s := d.sess; s != nil {
+		present := false
+		for _, dv := range devs {
+			if dv.Serial == s.serial && dv.State == "device" {
+				present = true
+			}
+		}
+		select {
+		case <-s.dead:
+			d.teardown(ctx)
+			d.set("error", "Connection dropped ("+s.why+"), retrying", "")
+			d.retryAfter = time.Now().Add(3 * time.Second)
+			return
+		default:
+		}
+		if !present {
+			d.teardown(ctx)
+			d.set("waiting", "Phone unplugged", "")
+			return
+		}
+		if time.Since(d.lastHealth) > 10*time.Second {
+			d.lastHealth = time.Now()
+			if socksAlive() {
+				d.healthFail = 0
+			} else if d.healthFail++; d.healthFail >= 3 {
+				s.markDead("phone proxy not answering")
+				return
+			}
+		}
+		d.updateStats()
+		return
+	}
+
+	if time.Now().Before(d.retryAfter) {
+		return
+	}
+	var ready *device
+	unauthorized := false
+	for i, dv := range devs {
+		switch dv.State {
+		case "device":
+			if ready == nil {
+				ready = &devs[i]
+			}
+		case "unauthorized":
+			unauthorized = true
+		}
+	}
+	switch {
+	case ready != nil:
+		name := ready.Model
+		if name == "" {
+			name = ready.Serial
+		}
+		d.set("starting", "Connecting to "+name, name)
+		if err := d.start(ctx, *ready); err != nil {
+			d.teardown(ctx)
+			d.set("error", err.Error(), name)
+			d.retryAfter = time.Now().Add(5 * time.Second)
+			return
+		}
+		d.set("connected", "Internet via "+name, name)
+	case unauthorized:
+		d.set("unauthorized", "Tap “Allow USB debugging” on the phone", "")
+	case rndisPhonePresent(ctx):
+		d.set("tethering_mode", "Phone is in USB tethering mode; set USB to File transfer", "")
+	default:
+		d.set("waiting", "Waiting for phone", "")
+	}
+}
+
+func (d *daemon) start(ctx context.Context, dev device) error {
+	s := &session{serial: dev.Serial, dead: make(chan struct{}), macDone: make(chan struct{})}
+	d.sess = s
+
+	if err := d.ensurePhoneBinary(ctx, dev.Serial); err != nil {
+		return err
+	}
+	if err := d.adb.writeFile(ctx, dev.Serial, phoneDir+"/phone.json", bytes.NewReader(phoneConfig)); err != nil {
+		return err
+	}
+	_, _ = d.adb.shell(ctx, dev.Serial, "pkill -f 'sing-box ru[n]'; true")
+
+	// Phone-side proxy; lives as long as this adb shell does.
+	phoneLog, _ := os.Create(filepath.Join(varDir, "phone.log"))
+	s.phoneCmd = d.adb.cmd(context.Background(), "-s", dev.Serial, "shell",
+		"cd "+phoneDir+" && exec ./sing-box run -c phone.json")
+	s.phoneCmd.Stdout, s.phoneCmd.Stderr = phoneLog, phoneLog
+	if err := s.phoneCmd.Start(); err != nil {
+		return fmt.Errorf("start phone proxy: %w", err)
+	}
+	go func() { _ = s.phoneCmd.Wait(); phoneLog.Close(); s.markDead("phone proxy exited") }()
+
+	if _, err := d.adb.run(ctx, 10*time.Second, "-s", dev.Serial, "forward",
+		fmt.Sprintf("tcp:%d", socksPort), fmt.Sprintf("tcp:%d", socksPort)); err != nil {
+		return err
+	}
+	if !waitFor(15*time.Second, socksAlive) {
+		return errors.New("phone proxy did not come up (is mobile data on?)")
+	}
+
+	// Mac-side TUN.
+	cfg := filepath.Join(varDir, "mac.json")
+	if err := os.WriteFile(cfg, macConfig, 0o644); err != nil {
+		return err
+	}
+	macLog, _ := os.Create(filepath.Join(varDir, "mac.log"))
+	s.macCmd = exec.Command(d.singBox, "run", "-c", cfg, "-D", varDir)
+	s.macCmd.Stdout, s.macCmd.Stderr = macLog, macLog
+	if err := s.macCmd.Start(); err != nil {
+		return fmt.Errorf("start tunnel: %w", err)
+	}
+	go func() { _ = s.macCmd.Wait(); macLog.Close(); close(s.macDone); s.markDead("tunnel exited") }()
+
+	if err := waitInterface(tunName, 10*time.Second); err != nil {
+		return err
+	}
+	if err := publishService(); err != nil {
+		return err
+	}
+	d.healthFail, d.lastHealth = 0, time.Now()
+	d.mu.Lock()
+	d.st.UpTotal, d.st.DownTotal = 0, 0
+	d.mu.Unlock()
+	d.lastStats = time.Time{}
+	return nil
+}
+
+// teardown undoes start in reverse order; safe to call on a partial session.
+func (d *daemon) teardown(ctx context.Context) {
+	s := d.sess
+	if s == nil {
+		return
+	}
+	d.sess = nil
+	unpublishService()
+	if s.macCmd != nil && s.macCmd.Process != nil {
+		_ = s.macCmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-s.macDone:
+		case <-time.After(5 * time.Second):
+			_ = s.macCmd.Process.Kill()
+		}
+	}
+	if s.phoneCmd != nil && s.phoneCmd.Process != nil {
+		_ = s.phoneCmd.Process.Kill()
+	}
+	_, _ = d.adb.run(ctx, 5*time.Second, "-s", s.serial, "shell", "pkill -f 'sing-box ru[n]'; true")
+	_, _ = d.adb.run(ctx, 5*time.Second, "forward", "--remove", fmt.Sprintf("tcp:%d", socksPort))
+	s.markDead("stopped")
+}
+
+func (d *daemon) ensurePhoneBinary(ctx context.Context, serial string) error {
+	fi, err := os.Stat(d.phoneSB)
+	if err != nil {
+		return fmt.Errorf("phone binary missing: %w", err)
+	}
+	remote := phoneDir + "/sing-box"
+	out, _ := d.adb.shell(ctx, serial, "stat -c %s "+remote+" 2>/dev/null")
+	if n, err := strconv.ParseInt(out, 10, 64); err == nil && n == fi.Size() {
+		return nil
+	}
+	d.set("starting", "Installing proxy on phone", "")
+	if _, err := d.adb.run(ctx, 2*time.Minute, "-s", serial, "push", d.phoneSB, remote); err != nil {
+		return err
+	}
+	_, err = d.adb.shell(ctx, serial, "chmod 755 "+remote)
+	return err
+}
+
+// updateStats reads totals from sing-box's Clash API and derives rates.
+func (d *daemon) updateStats() {
+	c := http.Client{Timeout: 2 * time.Second}
+	resp, err := c.Get("http://" + clashAddr + "/connections")
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	var v struct {
+		Up    int64             `json:"uploadTotal"`
+		Down  int64             `json:"downloadTotal"`
+		Conns []json.RawMessage `json:"connections"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&v) != nil {
+		return
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.lastStats.IsZero() {
+		dt := now.Sub(d.lastStats).Seconds()
+		if dt > 0 && v.Up >= d.st.UpTotal && v.Down >= d.st.DownTotal {
+			d.st.UpRate = int64(float64(v.Up-d.st.UpTotal) / dt)
+			d.st.DownRate = int64(float64(v.Down-d.st.DownTotal) / dt)
+		}
+	}
+	d.lastStats = now
+	d.st.UpTotal, d.st.DownTotal, d.st.Connections = v.Up, v.Down, len(v.Conns)
+}
+
+func (d *daemon) serveAPI() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		st := d.st
+		d.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(st)
+	})
+	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		d.paused = true
+		d.mu.Unlock()
+		d.poke()
+	})
+	mux.HandleFunc("POST /resume", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		d.paused, d.restartReq = false, true
+		d.mu.Unlock()
+		d.poke()
+	})
+	mux.HandleFunc("POST /restart", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		d.restartReq = true
+		d.mu.Unlock()
+		d.poke()
+	})
+	log.Fatal(http.ListenAndServe(statusAddr, mux))
+}
+
+func waitFor(timeout time.Duration, ok func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ok() {
+			return true
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return false
+}
+
+func printStatus() error {
+	resp, err := http.Get("http://" + statusAddr + "/status")
+	if err != nil {
+		return fmt.Errorf("daemon not running? %w", err)
+	}
+	defer resp.Body.Close()
+	var st Status
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return err
+	}
+	out, _ := json.MarshalIndent(st, "", "  ")
+	fmt.Println(string(out))
+	return nil
+}

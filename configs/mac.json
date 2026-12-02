@@ -1,0 +1,39 @@
+{
+  "log": { "level": "warn" },
+  "dns": {
+    "servers": [ { "type": "tcp", "tag": "remote", "server": "1.1.1.1", "detour": "phone" } ]
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "utun99",
+      "address": ["172.19.0.1/30"],
+      "mtu": 1500,
+      "auto_route": true,
+      "strict_route": false,
+      "stack": "gvisor"
+    }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "phone", "server": "127.0.0.1", "server_port": 1080, "version": "5", "udp_over_tcp": true },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "outbound": "direct" }
+    ],
+    "final": "phone",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "remote"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "ui",
+      "external_ui_download_detour": "phone"
+    }
+  }
+}
