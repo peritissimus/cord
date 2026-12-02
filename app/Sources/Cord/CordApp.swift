@@ -22,9 +22,9 @@ struct CordApp: App {
 
                 // Menu bar glyph in each state, on light and dark bars.
                 func sample(_ st: TetherStatus.State, _ rate: Int64) -> TetherStatus {
-                    var s = TetherStatus(state: st, message: "\(st)"); s.downRate = rate; return s
+                    var s = TetherStatus(state: st, message: "\(st)"); s.downRate = rate; s.upRate = rate / 50; return s
                 }
-                let samples = [sample(.connected, 12_400_000), sample(.connected, 840_000),
+                let samples = [sample(.connected, 12_400_000), sample(.connected, 506_000),
                                sample(.connected, 0), sample(.waiting, 0),
                                sample(.paused, 0), sample(.error, 0)]
                 let strip = HStack(spacing: 0) {
@@ -68,17 +68,29 @@ struct MenuBarLabel: View {
     @MainActor
     static func render(_ status: TetherStatus) -> NSImage {
         let connected = status.state == .connected
-        let content = HStack(spacing: 3) {
+        // Two stacked rows, like classic network meters: ↑ up over ↓ down,
+        // arrow pinned left, figure right-aligned in a fixed-width column.
+        func row(_ arrow: String, _ value: Int64) -> some View {
+            HStack(spacing: 0) {
+                Text(arrow)
+                Spacer(minLength: 3)
+                Text(Format.barRate(value)).monospacedDigit().fixedSize()
+            }
+        }
+        let content = HStack(spacing: 4) {
             CordGlyph(state: status.state)
-                .frame(width: 16, height: 16)
+                .frame(width: 15, height: 15)
             if connected {
-                Text(Format.compactRate(status.downRate))
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .frame(width: 36, alignment: .trailing)
+                VStack(alignment: .trailing, spacing: -1.5) {
+                    row("↑", status.upRate)
+                    row("↓", status.downRate)
+                }
+                .font(.system(size: 9, weight: .medium))
+                .frame(width: 54)
             }
         }
         .foregroundStyle(Color.black)
-        .frame(height: 18)
+        .frame(height: 22)
 
         let renderer = ImageRenderer(content: content)
         renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
@@ -152,6 +164,16 @@ enum Format {
         if s < 60 { return "\(s)s" }
         if s < 3600 { return "\(s / 60)m \(String(format: "%02d", s % 60))s" }
         return "\(s / 3600)h \(String(format: "%02d", (s % 3600) / 60))m"
+    }
+
+    /// Menu bar rows: "0 KB/s", "506 KB/s", "1.2 MB/s", "24 MB/s".
+    static func barRate(_ n: Int64) -> String {
+        let v = Double(n)
+        switch v {
+        case 10_000_000...: return String(format: "%.0f MB/s", v / 1_000_000)
+        case 1_000_000...: return String(format: "%.1f MB/s", v / 1_000_000)
+        default: return String(format: "%.0f KB/s", v / 1_000)
+        }
     }
 
     /// Always 5 characters for the menu bar: "12.4M", " 840K", "   0B".
