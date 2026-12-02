@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 const daemonPlist = "/Library/LaunchDaemons/" + label + ".plist"
@@ -55,6 +56,10 @@ func install() error {
 	removeLegacy(u)
 	_ = exec.Command("launchctl", "bootout", "system/"+label).Run()
 	_ = exec.Command("launchctl", "bootout", gui+"/"+appLabel).Run()
+	// bootout returns before the old daemon has finished tearing down the
+	// tunnel; bootstrapping the same label meanwhile fails with "5: I/O error".
+	waitGone("system/" + label)
+	waitGone(gui + "/" + appLabel)
 
 	// Daemon + sing-box binaries, root-owned.
 	if err := os.MkdirAll(libDir, 0o755); err != nil {
@@ -115,11 +120,11 @@ func install() error {
 	gid, _ := strconv.Atoi(u.Gid)
 	_ = os.Chown(agent, uid, gid)
 
-	if out, err := exec.Command("launchctl", "bootstrap", "system", daemonPlist).CombinedOutput(); err != nil {
-		return fmt.Errorf("load daemon: %v: %s", err, out)
+	if err := bootstrap("system", daemonPlist); err != nil {
+		return fmt.Errorf("load daemon: %w", err)
 	}
-	if out, err := exec.Command("launchctl", "bootstrap", gui, agent).CombinedOutput(); err != nil {
-		return fmt.Errorf("load app: %v: %s", err, out)
+	if err := bootstrap(gui, agent); err != nil {
+		return fmt.Errorf("load app: %w", err)
 	}
 	// Bootstrapping from root doesn't fire RunAtLoad in the GUI domain; start it now.
 	_ = exec.Command("launchctl", "kickstart", gui+"/"+appLabel).Run()
@@ -144,6 +149,31 @@ func uninstall() error {
 	_ = os.RemoveAll(filepath.Join("/Applications", appName))
 	fmt.Println("Cord uninstalled. Logs left in", varDir)
 	return nil
+}
+
+// waitGone waits (up to 15s) until launchd no longer knows the service.
+func waitGone(target string) {
+	for i := 0; i < 60; i++ {
+		if exec.Command("launchctl", "print", target).Run() != nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// bootstrap loads a launchd job, retrying while a previous instance is still
+// shutting down (launchd reports that as error 5).
+func bootstrap(domain, plist string) error {
+	var out []byte
+	var err error
+	for i := 0; i < 10; i++ {
+		out, err = exec.Command("launchctl", "bootstrap", domain, plist).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return fmt.Errorf("%v: %s", err, out)
 }
 
 func removeLegacy(u *user.User) {
