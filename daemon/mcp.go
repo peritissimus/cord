@@ -27,6 +27,7 @@ const mcpInstructions = `Tools for operating the Android phone connected to this
 Workflow: call ui_tree (or screenshot) to see the screen, then act with tap_text / tap / swipe / type_text / key.
 Every action returns the updated screen (as a ui_tree listing) so you can confirm the result without another call;
 pass no_observe=true to skip that. Use wait_for while an app loads and scroll_to for items further down a list.
+To reach a specific screen in an app, try open_link with a deep link first (app_links shows what the app accepts), then finish in the UI.
 Prefer tap_text and ui_tree coordinates over guessing from screenshots. All coordinates are device pixels.
 The screen is woken automatically if it is asleep. Password fields are masked in ui_tree.
 Never type passwords, PINs, OTPs or payment details; ask the user to do that.
@@ -46,7 +47,7 @@ func runMCP() error {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "cord",
 		Title:   "Cord phone control",
-		Version: "1.1.0",
+		Version: "1.2.0",
 	}, &mcp.ServerOptions{Instructions: mcpInstructions})
 
 	// Looking
@@ -94,6 +95,13 @@ func runMCP() error {
 	mcp.AddTool(s, &mcp.Tool{Name: "open_app",
 		Description: "Open an app by package name or a common name (e.g. chrome, gemini, settings, camera)."},
 		p.openApp)
+	mcp.AddTool(s, &mcp.Tool{Name: "open_link",
+		Description: "Open a URL or deep link (https://…, scheme://…) as an Android VIEW intent, optionally in a specific app. " +
+			"Jumps straight to a screen (a search, a product, a pre-filled ride) instead of navigating there by taps. Use app_links to find what an app accepts."},
+		p.openLink)
+	mcp.AddTool(s, &mcp.Tool{Name: "app_links",
+		Description: "List the deep-link schemes, hosts and paths an installed app handles, for building open_link URLs."},
+		p.appLinks)
 
 	return s.Run(context.Background(), &mcp.StdioTransport{})
 }
@@ -910,4 +918,125 @@ func (p *phone) openApp(ctx context.Context, _ *mcp.CallToolRequest, in openAppI
 	}
 	time.Sleep(1500 * time.Millisecond) // app launch takes longer than a tap
 	return p.act(ctx, "", "opened "+pkg, false)
+}
+
+// ---- deep links ------------------------------------------------------------
+
+// shellQuote wraps s in single quotes for the phone's sh.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+var schemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+type openLinkIn struct {
+	URL       string `json:"url" jsonschema:"URL or deep link, e.g. https://blinkit.com/s/?q=milk or geo:0,0?q=coffee"`
+	App       string `json:"app,omitempty" jsonschema:"package to open it in (skips the app chooser); default lets Android pick"`
+	NoObserve bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
+}
+
+func (p *phone) openLink(ctx context.Context, _ *mcp.CallToolRequest, in openLinkIn) (*mcp.CallToolResult, any, error) {
+	u := strings.TrimSpace(in.URL)
+	if !schemeRE.MatchString(u) {
+		return nil, nil, fmt.Errorf("%q is not a URL: it needs a scheme such as https:// or myapp://", in.URL)
+	}
+	cmd := "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d " + shellQuote(u)
+	target := "the default handler"
+	if in.App != "" {
+		pkg := strings.TrimSpace(in.App)
+		if a := appAliases[strings.ToLower(pkg)]; a != "" {
+			pkg = a
+		}
+		if !pkgRE.MatchString(pkg) {
+			return nil, nil, fmt.Errorf("%q is not a package name; use list_apps", in.App)
+		}
+		cmd += " -p " + pkg
+		target = pkg
+	}
+	if _, err := p.ensureAwake(ctx); err != nil {
+		return nil, nil, err
+	}
+	out, err := p.sh(ctx, cmd+" 2>&1")
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.Contains(out, "Error") || strings.Contains(out, "unable to resolve") {
+		return nil, nil, fmt.Errorf("could not open %s in %s: %s", u, target, strings.TrimSpace(out))
+	}
+	msg := "opened " + u + " in " + target
+	if strings.Contains(out, "Warning: Activity not started") {
+		msg += " (app was already showing it, brought to front)"
+	}
+	if in.NoObserve {
+		return text(msg), nil, nil
+	}
+	time.Sleep(1500 * time.Millisecond) // the target app may need to launch
+	return p.act(ctx, "", msg, false)
+}
+
+type appLinksIn struct {
+	App string `json:"app" jsonschema:"package name or common app name"`
+}
+
+var (
+	linkSchemeRE = regexp.MustCompile(`^\s*Scheme: "([^"]*)"`)
+	linkAuthRE   = regexp.MustCompile(`^\s*Authority: "([^"]*)"`)
+	linkPathRE   = regexp.MustCompile(`^\s*Path: "PatternMatcher\{(\w+): ([^}]*)\}"`)
+)
+
+func (p *phone) appLinks(ctx context.Context, _ *mcp.CallToolRequest, in appLinksIn) (*mcp.CallToolResult, any, error) {
+	pkg := strings.TrimSpace(in.App)
+	if a := appAliases[strings.ToLower(pkg)]; a != "" {
+		pkg = a
+	}
+	if !pkgRE.MatchString(pkg) {
+		return nil, nil, fmt.Errorf("%q is not a package name; use list_apps", in.App)
+	}
+	out, err := p.sh(ctx, "dumpsys package "+pkg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.Contains(out, "Unable to find package") {
+		return nil, nil, fmt.Errorf("%s is not installed", pkg)
+	}
+	// Only activity intent filters matter for VIEW links.
+	if i := strings.Index(out, "Activity Resolver Table:"); i >= 0 {
+		out = out[i:]
+		if j := strings.Index(out, "Receiver Resolver Table:"); j >= 0 {
+			out = out[:j]
+		}
+	} else {
+		return text(pkg + " declares no activity intent filters"), nil, nil
+	}
+	schemes, hosts, paths := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		if m := linkSchemeRE.FindStringSubmatch(l); m != nil {
+			schemes[m[1]] = true
+		} else if m := linkAuthRE.FindStringSubmatch(l); m != nil {
+			hosts[m[1]] = true
+		} else if m := linkPathRE.FindStringSubmatch(l); m != nil {
+			v := m[2]
+			switch m[1] {
+			case "PREFIX":
+				v += "…"
+			case "GLOB", "ADVANCED_GLOB", "SIMPLE_GLOB":
+				v += " (pattern)"
+			}
+			paths[v] = true
+		}
+	}
+	keys := func(m map[string]bool) string {
+		var s []string
+		for k := range m {
+			s = append(s, k)
+		}
+		sort.Strings(s)
+		if len(s) == 0 {
+			return "(none)"
+		}
+		return strings.Join(s, ", ")
+	}
+	return text(fmt.Sprintf("%s handles:\nschemes: %s\nhosts: %s\npaths: %s\n"+
+		"Paths are not tied to a host here; combine plausibly (e.g. https://<host><path>). Query parameters are app-specific.",
+		pkg, keys(schemes), keys(hosts), keys(paths))), nil, nil
 }

@@ -96,6 +96,7 @@ For any other MCP client, point it at the binary:
 | `type_text`, `clear_field` | Type ASCII into the focused field; empty a field (falls back to the one field holding text) |
 | `key` | home, back, recents, enter, delete, tab, escape, power, wake, sleep, volume, or any `KEYCODE_*` |
 | `open_app`, `list_apps` | Open an app by package or common name (chrome, gemini, settings…); list packages |
+| `open_link`, `app_links` | Open a URL or deep link as a VIEW intent, optionally in a given app (e.g. `https://blinkit.com/s/?q=milk` lands on Blinkit's search results); list the schemes, hosts and paths an app handles |
 
 Action tools accept `no_observe: true` to skip returning the screen. All coordinates are device pixels.
 
@@ -121,7 +122,7 @@ The phone holds your accounts, so the server stays narrow:
 - No general shell tool: only the fixed set above.
 - Password fields are masked in `ui_tree` (`•••• (password field)`), so their contents never leave the phone.
 - The server's instructions tell agents never to type passwords, PINs, OTPs or payment details, and to confirm with you before sending messages, buying, deleting, or changing account settings.
-- Clients ask before each tool call by default. `codex exec` cannot ask, so tool calls there fail unless you approve specific tools yourself (`approval_mode = "approve"` under `[mcp_servers.cord.tools.<tool>]`); approving the read-only ones (`device_info`, `ui_tree`, `screenshot`, `wait_for`, `list_apps`) is the cautious choice.
+- Clients ask before each tool call by default. `codex exec` cannot ask, so tool calls there fail unless you approve specific tools yourself (`approval_mode = "approve"` under `[mcp_servers.cord.tools.<tool>]`); approving the read-only ones (`device_info`, `ui_tree`, `screenshot`, `wait_for`, `list_apps`, `app_links`) is the cautious choice.
 
 ### Troubleshooting
 
