@@ -28,7 +28,7 @@ var macConfig []byte
 
 // Status is what the daemon reports on /status (and what the menu bar shows).
 type Status struct {
-	State       string     `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, paused, error
+	State       string     `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, standby, paused, error
 	Message     string     `json:"message"`
 	Device      string     `json:"device,omitempty"`
 	Since       time.Time  `json:"since"`
@@ -41,6 +41,8 @@ type Status struct {
 	Phone       *PhoneInfo `json:"phone,omitempty"`
 	Usage       *Usage     `json:"usage,omitempty"`
 	Warnings    []Warning  `json:"warnings,omitempty"`
+	Uplink      *Uplink    `json:"uplink,omitempty"` // the Mac's own network
+	PreferWifi  bool       `json:"prefer_wifi"`
 }
 
 type session struct {
@@ -80,6 +82,9 @@ type daemon struct {
 	lastPoll   time.Time
 	polling    bool
 	fullSince  *time.Time
+
+	prefs  Prefs // guarded by mu
+	uplink *uplinkMonitor
 }
 
 func runDaemon(args []string) error {
@@ -104,7 +109,9 @@ func runDaemon(args []string) error {
 		phoneSB: filepath.Join(*lib, "sing-box-android"),
 		kick:    make(chan struct{}, 1),
 		usage:   loadUsage(time.Now()),
+		prefs:   loadPrefs(),
 	}
+	d.uplink = &uplinkMonitor{active: d.phoneAttached, change: d.poke}
 	d.set("waiting", "Waiting for phone", "")
 
 	// Clean up anything a previous crashed run left behind.
@@ -115,6 +122,7 @@ func runDaemon(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	go d.uplink.run(ctx)
 
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -143,8 +151,44 @@ func (d *daemon) set(state, msg, dev string) {
 	if state != "connected" {
 		d.st.UpRate, d.st.DownRate, d.st.Connections = 0, 0, 0
 		d.st.IPv6 = false
+	}
+	if state != "connected" && state != "standby" {
 		d.st.Phone = nil
 		d.fullSince = nil
+	}
+}
+
+// phoneAttached reports whether a usable phone is plugged in, i.e. whether
+// it is worth checking the Mac's own network.
+func (d *daemon) phoneAttached() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch d.st.State {
+	case "connected", "standby", "starting", "error":
+		return true
+	}
+	return false
+}
+
+// useOwnNetwork: the Mac's own network works and the user prefers it.
+func (d *daemon) useOwnNetwork() (bool, Uplink) {
+	u := d.uplink.get()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.prefs.PreferWifi && u.Online, u
+}
+
+func (d *daemon) prefersWifi() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.prefs.PreferWifi
+}
+
+func (d *daemon) standby(serial, name string, u Uplink) {
+	d.set("standby", "Using "+u.Name+", phone on standby", name)
+	if time.Since(d.lastPoll) >= phonePollEvery {
+		d.lastPoll = time.Now()
+		d.pollPhoneAsync(serial)
 	}
 }
 
@@ -179,6 +223,7 @@ func (d *daemon) step(ctx context.Context) {
 		d.set("error", "adb not responding: "+err.Error(), "")
 		return
 	}
+	own, uplink := d.useOwnNetwork()
 
 	if s := d.sess; s != nil {
 		present := false
@@ -214,6 +259,14 @@ func (d *daemon) step(ctx context.Context) {
 			d.retryAfter = time.Now().Add(3 * time.Second)
 			return
 		default:
+		}
+		if own {
+			d.mu.Lock()
+			name := d.st.Device
+			d.mu.Unlock()
+			d.teardown(ctx)
+			d.standby(s.serial, name, uplink)
+			return
 		}
 		if time.Since(d.lastHealth) > 10*time.Second {
 			d.lastHealth = time.Now()
@@ -253,6 +306,14 @@ func (d *daemon) step(ctx context.Context) {
 		name := ready.Model
 		if name == "" {
 			name = ready.Serial
+		}
+		if own {
+			d.standby(ready.Serial, name, uplink)
+			return
+		}
+		if d.prefersWifi() && d.uplink.pending() {
+			d.set("starting", "Checking "+uplink.Name, name)
+			return
 		}
 		d.set("starting", "Connecting to "+name, name)
 		if err := d.start(ctx, *ready); err != nil {
@@ -353,7 +414,7 @@ func (d *daemon) pollPhoneAsync(serial string) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.polling = false
-		if err != nil || d.st.State != "connected" {
+		if err != nil || (d.st.State != "connected" && d.st.State != "standby") {
 			return
 		}
 		if p.Battery >= 100 && p.Charging != "discharging" {
@@ -482,9 +543,13 @@ func (d *daemon) serveAPI() {
 		d.usage.roll(now)
 		u := d.usage
 		st := d.st
+		prefs := d.prefs
 		d.mu.Unlock()
 		st.Usage = &u
 		st.Warnings = warnings(st.Phone, &u, now)
+		up := d.uplink.get()
+		st.Uplink = &up
+		st.PreferWifi = prefs.PreferWifi
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
 	})
@@ -514,6 +579,32 @@ func (d *daemon) serveAPI() {
 		d.saveUsage(true)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(u)
+	})
+	mux.HandleFunc("GET /prefs", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		p := d.prefs
+		d.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(p)
+	})
+	mux.HandleFunc("POST /prefs", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		p := d.prefs
+		d.mu.Unlock()
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := p.save(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		d.mu.Lock()
+		d.prefs = p
+		d.mu.Unlock()
+		d.poke()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(p)
 	})
 	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()

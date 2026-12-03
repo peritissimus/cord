@@ -29,7 +29,15 @@ struct PanelView: View {
                 warningList.padding(.horizontal, 14).padding(.vertical, 10)
                 Hairline()
             }
-            if connected {
+            if status.state == .standby {
+                guidance.padding(14)
+                Hairline()
+                if let phone = status.phone {
+                    radio(phone).padding(.horizontal, 14).padding(.vertical, 10)
+                    Hairline()
+                }
+                plan.padding(.horizontal, 14).padding(.vertical, 10)
+            } else if connected {
                 throughput.padding(14)
                 Hairline()
                 if let phone = status.phone {
@@ -171,7 +179,7 @@ struct PanelView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static let severe: Set<String> = ["no_data", "too_hot", "cap_reached"]
+    private static let severe: Set<String> = ["no_data", "data_stalled", "too_hot", "cap_reached"]
 
     // MARK: Radio
 
@@ -252,6 +260,10 @@ struct PanelView: View {
                       items: ["phone is in rndis tethering", "switch usb mode to file transfer"])
         case .paused:
             Checklist(title: "Paused", items: ["routing via default network"])
+        case .standby:
+            Checklist(title: "Standby",
+                      items: ["internet via \((status.uplink?.name ?? "wi-fi").lowercased())",
+                              "phone takes over if it drops"])
         case .starting:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
@@ -290,7 +302,12 @@ struct PanelView: View {
                 Button("Connections…") { openURL(model.dashboardURL) }
                     .disabled(!connected)
                 Button("Data Plan…") { editingPlan = true }
-                    .disabled(!connected || status.usage == nil)
+                    .disabled(!(connected || status.state == .standby) || status.usage == nil)
+                Toggle("Prefer Wi-Fi", isOn: Binding(
+                    get: { status.preferWifi },
+                    set: { model.setPreferWifi($0) }))
+                    .disabled(!model.daemonReachable)
+                    .help("Use the Mac's own network when it works; use the phone only when it doesn't")
                 Button("Logs…") { NSWorkspace.shared.open(URL(fileURLWithPath: "/usr/local/var/cord")) }
                 Divider()
                 Button("Quit") { NSApp.terminate(nil) }
@@ -336,6 +353,7 @@ private struct StatusBadge: View {
         switch state {
         case .connected: "LIVE"
         case .starting: "INIT"
+        case .standby: "STANDBY"
         case .paused: "PAUSED"
         case .waiting: "IDLE"
         case .unauthorized: "AUTH"
@@ -347,7 +365,7 @@ private struct StatusBadge: View {
         switch state {
         case .connected: .green
         case .starting: .orange
-        case .paused, .waiting: .secondary
+        case .standby, .paused, .waiting: .secondary
         case .unauthorized, .tetheringMode, .error: .red
         }
     }

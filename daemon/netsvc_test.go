@@ -37,3 +37,26 @@ func TestMacConfigChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePrimary(t *testing.T) {
+	out := "<dictionary> {\n  PrimaryInterface : en0\n  PrimaryService : 9F19\n  Router : 192.168.1.1\n}\n"
+	if got := parsePrimary(out); got != "en0" {
+		t.Fatalf("got %q", got)
+	}
+	if got := parsePrimary("<dictionary> {\n  PrimaryInterface : utun99\n}\n"); got != "" {
+		t.Fatalf("tunnel counted as own network: %q", got)
+	}
+	if got := parsePrimary("  No such key\n"); got != "" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestParsePortName(t *testing.T) {
+	out := "\nHardware Port: Thunderbolt Bridge\nDevice: bridge0\nEthernet Address: x\n\nHardware Port: Wi-Fi\nDevice: en0\nEthernet Address: y\n"
+	if got := parsePortName(out, "en0"); got != "Wi-Fi" {
+		t.Fatalf("got %q", got)
+	}
+	if got := parsePortName(out, "en7"); got != "" {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -48,6 +48,13 @@ struct Usage: Decodable, Equatable {
     }
 }
 
+/// The Mac's own network (daemon: Uplink).
+struct Uplink: Decodable, Equatable {
+    var interface: String?
+    var name: String?
+    var online: Bool
+}
+
 struct Warning: Decodable, Equatable, Identifiable {
     var code: String
     var message: String
@@ -66,7 +73,7 @@ enum GoDate {
 /// Mirrors the daemon's /status payload.
 struct TetherStatus: Decodable, Equatable {
     enum State: String, Decodable {
-        case waiting, unauthorized, tetheringMode = "tethering_mode", starting, connected, paused, error
+        case waiting, unauthorized, tetheringMode = "tethering_mode", starting, connected, standby, paused, error
     }
 
     var state: State
@@ -82,9 +89,12 @@ struct TetherStatus: Decodable, Equatable {
     var phone: PhoneInfo?
     var usage: Usage?
     var warnings: [Warning] = []
+    var uplink: Uplink?
+    var preferWifi = true
 
     enum CodingKeys: String, CodingKey {
-        case state, message, device, since, connections, ipv6, phone, usage, warnings
+        case state, message, device, since, connections, ipv6, phone, usage, warnings, uplink
+        case preferWifi = "prefer_wifi"
         case upTotal = "up_total", downTotal = "down_total", upRate = "up_rate", downRate = "down_rate"
     }
 
@@ -104,6 +114,8 @@ struct TetherStatus: Decodable, Equatable {
         phone = try? c.decodeIfPresent(PhoneInfo.self, forKey: .phone)
         usage = try? c.decodeIfPresent(Usage.self, forKey: .usage)
         warnings = (try? c.decodeIfPresent([Warning].self, forKey: .warnings)) ?? []
+        uplink = try? c.decodeIfPresent(Uplink.self, forKey: .uplink)
+        preferWifi = (try? c.decodeIfPresent(Bool.self, forKey: .preferWifi)) ?? true
     }
 
     init(state: State, message: String) {
@@ -194,7 +206,7 @@ final class TetherModel {
     // MARK: Notifications
 
     /// Codes worth interrupting for; the rest only show in the panel.
-    private static let notifyCodes: Set<String> = ["no_data", "roaming", "too_hot", "cap_near", "cap_reached"]
+    private static let notifyCodes: Set<String> = ["no_data", "data_stalled", "roaming", "too_hot", "cap_near", "cap_reached"]
     private var shownWarnings: Set<String> = []
     private var askedForNotifications = false
 
@@ -214,6 +226,18 @@ final class TetherModel {
             content.title = "Cord"
             content.body = w.message
             center.add(UNNotificationRequest(identifier: "cord.\(w.code)", content: content, trigger: nil))
+        }
+    }
+
+    /// Use the Mac's own network (Wi-Fi, Ethernet) when it works; phone only as fallback.
+    func setPreferWifi(_ on: Bool) {
+        var req = URLRequest(url: base.appending(path: "prefs"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["prefer_wifi": on])
+        Task {
+            _ = try? await session.data(for: req)
+            await refresh()
         }
     }
 

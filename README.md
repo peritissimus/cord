@@ -186,7 +186,7 @@ The phone copy of sing-box is at `/data/local/tmp/sing-box`. At the first connec
 | `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go program. It finds the phone through adb, copies the proxy, and sets up the forward, the TUN and the network service. It checks them continuously. It removes all of them when you disconnect the phone or when a part fails. |
 | `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app. It shows the status, the speed with a traffic chart, the signal and network type, the data used against your plan, and warnings. It has Pause/Resume, Reconnect, Mirror and setup hints. |
 | `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server. An AI agent uses it to see and operate the phone through the same adb connection. |
-| Status API | — | `GET http://127.0.0.1:9091/status` (with `phone`, `usage` and `warnings`), `GET`/`POST /usage`, `POST /pause`, `/resume`, `/restart`. |
+| Status API | — | `GET http://127.0.0.1:9091/status` (with `phone`, `usage`, `warnings`, `uplink` and `prefer_wifi`), `GET`/`POST /usage`, `GET`/`POST /prefs`, `POST /pause`, `/resume`, `/restart`. |
 | Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/>. It shows each live connection. |
 
 `cordd` runs `adb` as your user, so it uses your `~/.android` keys. The binaries are in `/usr/local/lib/cord` and root owns them. Thus no file in your home folder runs as root.
@@ -226,9 +226,27 @@ ping on phone          51.2 ms
 
 On the RMX3241, a download on the phone got the same speed as a download through Cord (116–137 Mbit/s). Thus the overhead of Cord is in the noise. The mobile signal sets the speed, up to the USB limit.
 
+## Wi-Fi first, phone as fallback
+
+When the Mac has a different network with internet (Wi-Fi or Ethernet), Cord uses that network and does not use the mobile data of the phone. The menu bar shows **STANDBY**. The phone stays ready, and the panel continues to show its signal and battery.
+
+When that network stops, the phone becomes the route in approximately 10–15 seconds. When the network operates again for approximately 15 seconds, Cord goes back to standby. Open connections close at each change.
+
+- Cord uses the network that macOS shows as primary.
+- Every 30 seconds, Cord loads Apple's captive-portal page (`captive.apple.com`) through that network only. When the page does not load, the network is not available. A Wi-Fi login page that you did not complete also counts as not available.
+- Two results in sequence are necessary for a change. Thus one slow answer does not cause a change.
+
+To always use the phone, click **⋯** and clear **Prefer Wi-Fi**. Cord keeps this setting in `/usr/local/var/cord/prefs.json`. To set it from a script:
+
+```bash
+curl -X POST 127.0.0.1:9091/prefs -d '{"prefer_wifi":false}'
+```
+
+If the Mac is on the Wi-Fi hotspot of the phone, the traffic also uses mobile data. The data plan counter of Cord does not count it.
+
 ## Modem status, data plan and warnings
 
-While the phone is connected, `cordd` reads the radio and battery of the phone every 10 seconds. The menu bar panel shows this data, as a 5G hotspot shows it on its screen:
+While the phone is connected or on standby, `cordd` reads the radio and battery of the phone every 10 seconds. The menu bar panel shows this data, as a 5G hotspot shows it on its screen:
 
 - **Network:** signal bars, the network type as the status bar of the phone shows it (`5G NSA`, `5G SA`, `5G+`, `LTE+`, `LTE` and others), the carrier, and the bands in use. Example: `B3+n78` is an LTE anchor on band 3 with a 5G carrier on n78. On a dual-SIM phone, Cord reads the SIM that has mobile data.
 - **Signal:** RSRP in dBm for LTE and 5G.
@@ -240,12 +258,25 @@ Cord shows a warning in the panel for each condition below. For urgent condition
 | Warning | Why it is important |
 |---|---|
 | Mobile data off, or no signal | The cable is good and Cord shows connected, but no page loads. |
+| Mobile data stalled | The phone shows a signal, but no traffic gets through. Cord repairs it (see below). |
 | Roaming | Data can cost more. |
 | Battery above 42 °C (warm) or 46 °C (too hot) | A phone in a case, in the sun or under a laptop slows its modem and can stop charging. |
 | At 100% on the cable for 3 days | A battery that stays full wears out. Turn on the charge limit or optimised charging of the phone, if it has one. Android has no adb command to set it without root. |
 | 80% and 100% of the plan used | You get the warning before the carrier decreases the speed or charges for more data. |
 
 The phone does not go into Doze while it charges, and the cable keeps it charging. Thus Android battery saving does not stop the proxy.
+
+### Automatic recovery of mobile data
+
+Sometimes the data session of the carrier stops but the phone still shows a signal. A 5G modem then connects again by itself. Cord does the same:
+
+1. If no data comes from the phone for 20 seconds, Cord requests a small test page (`generate_204`) through the phone. This test does not use the Wi-Fi of the Mac.
+2. If 3 tests in sequence fail, Cord shows the **Mobile data stalled** warning and sends a notification.
+3. Cord turns mobile data off and on (`svc data`). This takes approximately 4 seconds.
+4. If the data is still stalled after 45 seconds, Cord turns airplane mode on and off. The phone then registers on the network again.
+5. If the data is still stalled, Cord does airplane mode again after 1, 2, 5 and 10 minutes, then each 15 minutes, until a test passes.
+
+Cord does not change a setting that you made. If you turned mobile data off or airplane mode on, Cord does not turn them back. `GET /status` shows the result in `link` (`ok`, `stalled`, `recoveries`, `last_action`).
 
 To set the plan from a script, use the API:
 
