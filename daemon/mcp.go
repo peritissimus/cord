@@ -81,7 +81,7 @@ func runMCP() error {
 		Description: "Scroll until an element matching the query is on screen, optionally tapping it. Stops at the end of the list."},
 		p.scrollTo)
 	mcp.AddTool(s, &mcp.Tool{Name: "type_text",
-		Description: "Type ASCII text into the focused field. Does not press Enter. Use clear_field first to replace existing text."},
+		Description: "Type ASCII text into the focused field. A \\n in the text presses Enter (a new line in a multi-line field such as a post composer; it may submit a single-line field). Use clear_field first to replace existing text."},
 		p.typeText)
 	mcp.AddTool(s, &mcp.Tool{Name: "clear_field",
 		Description: "Delete all text in the focused input field."},
@@ -710,20 +710,54 @@ func (p *phone) scrollTo(ctx context.Context, _ *mcp.CallToolRequest, in scrollT
 }
 
 type typeIn struct {
-	Text      string `json:"text" jsonschema:"ASCII text to type"`
+	Text      string `json:"text" jsonschema:"ASCII text to type; \n presses Enter (a new line in multi-line fields), \t presses Tab"`
 	NoObserve bool   `json:"no_observe,omitempty" jsonschema:"don't return the updated screen"`
 }
 
 func (p *phone) typeText(ctx context.Context, _ *mcp.CallToolRequest, in typeIn) (*mcp.CallToolResult, any, error) {
-	for _, r := range in.Text {
-		if r > 126 || (r < 32 && r != ' ') {
-			return nil, nil, fmt.Errorf("only printable ASCII can be typed via adb (got %q)", r)
+	cmd, err := typeCommand(in.Text)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.act(ctx, cmd, fmt.Sprintf("typed %d characters", len(in.Text)), in.NoObserve)
+}
+
+// typeCommand builds the device shell command that types s. `input text`
+// takes only printable ASCII on one line, so a line break becomes
+// KEYCODE_ENTER and a tab KEYCODE_TAB between the typed runs. \r\n and a
+// lone \r count as one line break.
+func typeCommand(s string) (string, error) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	if s == "" {
+		return "", errors.New("no text to type")
+	}
+	var cmds []string
+	var run strings.Builder
+	flush := func() {
+		if run.Len() == 0 {
+			return
+		}
+		// `input text` treats %s as a space; quote everything else for the device shell.
+		cmds = append(cmds, "input text "+shellQuote(strings.ReplaceAll(run.String(), " ", "%s")))
+		run.Reset()
+	}
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			flush()
+			cmds = append(cmds, "input keyevent KEYCODE_ENTER")
+		case r == '\t':
+			flush()
+			cmds = append(cmds, "input keyevent KEYCODE_TAB")
+		case r < 32 || r > 126:
+			return "", fmt.Errorf("only printable ASCII, \\n and \\t can be typed via adb (got %q)", r)
+		default:
+			run.WriteRune(r)
 		}
 	}
-	// `input text` treats %s as a space; quote everything else for the device shell.
-	arg := strings.ReplaceAll(in.Text, " ", "%s")
-	arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
-	return p.act(ctx, "input text "+arg, fmt.Sprintf("typed %d characters", len(in.Text)), in.NoObserve)
+	flush()
+	return strings.Join(cmds, "; "), nil
 }
 
 type clearFieldIn struct {
