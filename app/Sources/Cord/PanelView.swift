@@ -6,10 +6,16 @@ import SwiftUI
 /// monospaced figures, hairline dividers, one status accent.
 struct PanelView: View {
     let model: TetherModel
+    let mirror: PhoneMirror
     @Environment(\.openURL) private var openURL
 
     private var status: TetherStatus { model.status }
     private var connected: Bool { status.state == .connected }
+    /// Mirroring needs an authorised adb device, not a working tether.
+    /// If the daemon is down we can't tell, so let scrcpy try.
+    private var phonePresent: Bool {
+        !model.daemonReachable || ![.waiting, .unauthorized].contains(status.state)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -26,6 +32,15 @@ struct PanelView: View {
                 guidance.padding(14)
             }
             Hairline()
+            if let err = mirror.error {
+                Text(err)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+            }
             footer
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
@@ -168,6 +183,12 @@ struct PanelView: View {
             }
             FooterButton(title: "Reconnect", systemImage: "arrow.clockwise") { model.reconnect() }
                 .disabled(!model.daemonReachable || status.state == .paused)
+            FooterButton(title: mirror.running ? "Stop" : "Mirror",
+                         systemImage: mirror.running ? "stop" : "rectangle.on.rectangle") {
+                mirror.toggle(device: status.device)
+            }
+            .disabled(!mirror.running && !phonePresent)
+            .help("Show the phone's screen in a window and control it with mouse and keyboard (scrcpy)")
             Spacer()
             Menu {
                 Button("Connections…") { openURL(model.dashboardURL) }

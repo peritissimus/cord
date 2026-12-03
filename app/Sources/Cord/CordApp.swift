@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct CordApp: App {
     @State private var model = TetherModel()
+    @State private var mirror = PhoneMirror()
 
     init() {
         // Dev aid: `Cord --snapshot out.png` renders the live panel to a PNG and exits.
@@ -11,10 +12,11 @@ struct CordApp: App {
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             let path = args[i + 1]
             let model = _model.wrappedValue
+            let mirror = _mirror.wrappedValue
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(6)) // collect a few samples
                 let renderer = ImageRenderer(content:
-                    PanelView(model: model)
+                    PanelView(model: model, mirror: mirror)
                         .background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.colorScheme, .dark))
                 renderer.scale = 2
@@ -48,7 +50,7 @@ struct CordApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            PanelView(model: model)
+            PanelView(model: model, mirror: mirror)
         } label: {
             MenuBarLabel(status: model.status)
         }

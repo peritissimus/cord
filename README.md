@@ -21,7 +21,7 @@ Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► si
 | Component | Runs as | What it does |
 |---|---|---|
 | `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go. Watches adb for the phone, pushes the proxy, sets up the forward, the TUN and the network service, health-checks them, and tears everything down on unplug or failure. |
-| `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app: status, live speed with a traffic chart, data used, Pause/Resume, Reconnect, setup hints. |
+| `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app: status, live speed with a traffic chart, data used, Pause/Resume, Reconnect, Mirror, setup hints. |
 | `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server so an AI agent can see and operate the phone over the same adb connection. |
 | Status API | — | `GET http://127.0.0.1:9091/status`, `POST /pause`, `/resume`, `/restart`. |
 | Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/> (every live connection). |
@@ -49,6 +49,14 @@ From then on, plug in the phone and it connects. Unplug it and the Mac falls bac
 make status      # JSON status
 make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/cord)
 make uninstall
+```
+
+## Mirror and control the phone from the Mac
+
+**Mirror** in the menu bar panel opens the phone's screen in a window on the Mac. Click and type in it to use the phone with your mouse and keyboard; click **Stop** or close the window to end it. It runs [scrcpy](https://github.com/Genymobile/scrcpy) against the phone on the USB cable, using the same adb as Cord, and keeps the phone's screen awake while mirrored. Install scrcpy once:
+
+```bash
+brew install scrcpy
 ```
 
 ## Phone control for AI agents (MCP)
