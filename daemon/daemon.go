@@ -28,21 +28,22 @@ var macConfig []byte
 
 // Status is what the daemon reports on /status (and what the menu bar shows).
 type Status struct {
-	State       string     `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, standby, paused, error
-	Message     string     `json:"message"`
-	Device      string     `json:"device,omitempty"`
-	Since       time.Time  `json:"since"`
-	UpTotal     int64      `json:"up_total"`
-	DownTotal   int64      `json:"down_total"`
-	UpRate      int64      `json:"up_rate"`   // bytes/s
-	DownRate    int64      `json:"down_rate"` // bytes/s
-	Connections int        `json:"connections"`
-	IPv6        bool       `json:"ipv6"` // phone has IPv6 and it is routed through Cord
-	Phone       *PhoneInfo `json:"phone,omitempty"`
-	Usage       *Usage     `json:"usage,omitempty"`
-	Warnings    []Warning  `json:"warnings,omitempty"`
-	Uplink      *Uplink    `json:"uplink,omitempty"` // the Mac's own network
-	PreferWifi  bool       `json:"prefer_wifi"`
+	State       string      `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, standby, paused, error
+	Message     string      `json:"message"`
+	Device      string      `json:"device,omitempty"`
+	Since       time.Time   `json:"since"`
+	UpTotal     int64       `json:"up_total"`
+	DownTotal   int64       `json:"down_total"`
+	UpRate      int64       `json:"up_rate"`   // bytes/s
+	DownRate    int64       `json:"down_rate"` // bytes/s
+	Connections int         `json:"connections"`
+	IPv6        bool        `json:"ipv6"` // phone has IPv6 and it is routed through Cord
+	Phone       *PhoneInfo  `json:"phone,omitempty"`
+	Usage       *Usage      `json:"usage,omitempty"`
+	Warnings    []Warning   `json:"warnings,omitempty"`
+	Uplink      *Uplink     `json:"uplink,omitempty"` // the Mac's own network
+	PreferWifi  bool        `json:"prefer_wifi"`
+	Link        *LinkHealth `json:"link,omitempty"` // data path through the phone, while connected
 }
 
 type session struct {
@@ -85,6 +86,7 @@ type daemon struct {
 
 	prefs  Prefs // guarded by mu
 	uplink *uplinkMonitor
+	link   linkHealth
 }
 
 func runDaemon(args []string) error {
@@ -279,6 +281,11 @@ func (d *daemon) step(ctx context.Context) {
 		}
 		d.updateStats()
 		d.saveUsage(false)
+		d.mu.Lock()
+		down := d.st.DownTotal
+		d.mu.Unlock()
+		serial := s.serial
+		d.link.tick(time.Now(), down, probeViaPhone, func(stage int) string { return recoverData(d.adb, serial, stage) })
 		if time.Since(d.lastPoll) >= phonePollEvery {
 			d.lastPoll = time.Now()
 			d.pollPhoneAsync(s.serial)
@@ -387,6 +394,7 @@ func (d *daemon) start(ctx context.Context, dev device) error {
 		return err
 	}
 	d.healthFail, d.lastHealth = 0, time.Now()
+	d.link.reset()
 	d.mu.Lock()
 	d.st.UpTotal, d.st.DownTotal = 0, 0
 	d.st.IPv6 = ipv6
@@ -550,6 +558,11 @@ func (d *daemon) serveAPI() {
 		up := d.uplink.get()
 		st.Uplink = &up
 		st.PreferWifi = prefs.PreferWifi
+		if st.State == "connected" {
+			lh := d.link.snapshot()
+			st.Link = &lh
+			st.Warnings = append(d.link.warnings(), st.Warnings...)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
 	})
