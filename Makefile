@@ -1,8 +1,21 @@
 SING_BOX_VERSION ?= 1.14.7
 RELEASES := https://github.com/SagerNet/sing-box/releases/download/v$(SING_BOX_VERSION)
+SCRCPY_VERSION ?= 5.0.1
+SCRCPY := https://github.com/Genymobile/scrcpy/releases/download/v$(SCRCPY_VERSION)
 APP := build/Cord.app
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X main.version=$(VERSION)
+DIST := dist/cord-$(VERSION)-macos-arm64
 
-.PHONY: all deps daemon app icon install uninstall status logs clean mcp-register mcp-unregister
+.PHONY: all deps daemon app icon install uninstall status logs clean mcp-register mcp-unregister setup doctor dist
+
+## setup: install everything a fresh Mac needs to build Cord (Xcode CLT, Homebrew packages)
+setup:
+	@scripts/setup.sh
+
+## doctor: check this Mac, the install and the phone, and say how to fix what's missing
+doctor:
+	@scripts/doctor.sh build
 
 all: deps daemon app
 
@@ -25,7 +38,7 @@ vendor/sing-box-android:
 ## daemon: the root launchd service (Go)
 daemon:
 	@mkdir -p build
-	cd daemon && go build -o ../build/cordd .
+	cd daemon && go build -ldflags '$(LDFLAGS)' -o ../build/cordd .
 
 ## icon: icon/cord.svg -> build/AppIcon.icns (needs rsvg-convert: brew install librsvg)
 icon: build/AppIcon.icns
@@ -67,6 +80,30 @@ status:
 logs:
 	tail -f /usr/local/var/cord/daemon.log
 
-## clean: remove build output (keeps downloaded sing-box in vendor/)
+## dist: one self-contained installer binary for other Macs (no Go, Xcode or Homebrew
+## needed there): cordd with Cord.app, sing-box (Mac + phone) and scrcpy + adb inside.
+## On the other Mac: sudo ./cord install
+dist: deps app vendor/scrcpy.tar.gz
+	rm -rf daemon/payload && mkdir -p daemon/payload dist
+	ditto -c -k --keepParent $(APP) daemon/payload/Cord.app.zip
+	gzip -9 -c vendor/sing-box-darwin > daemon/payload/sing-box.gz
+	gzip -9 -c vendor/sing-box-android > daemon/payload/sing-box-android.gz
+	cp vendor/scrcpy.tar.gz daemon/payload/scrcpy.tar.gz
+	cd daemon && go build -tags dist -ldflags '$(LDFLAGS)' -o ../dist/cord .
+	rm -rf daemon/payload
+	codesign --force --sign - dist/cord
+	tar -czf $(DIST).tar.gz -C dist cord
+	cd dist && shasum -a 256 $(notdir $(DIST)).tar.gz > $(notdir $(DIST)).tar.gz.sha256
+	@ls -lh dist/cord $(DIST).tar.gz
+
+## scrcpy for the installer: official macOS release (scrcpy, scrcpy-server, adb), checksum-verified
+vendor/scrcpy.tar.gz:
+	@mkdir -p vendor build/dl
+	curl -fsSL -o build/dl/scrcpy.tar.gz $(SCRCPY)/scrcpy-macos-aarch64-v$(SCRCPY_VERSION).tar.gz
+	curl -fsSL -o build/dl/scrcpy.sums $(SCRCPY)/SHA256SUMS.txt
+	cd build/dl && grep ' scrcpy-macos-aarch64-v$(SCRCPY_VERSION).tar.gz$$' scrcpy.sums | sed 's/ [^ ]*$$/ scrcpy.tar.gz/' | shasum -a 256 -c -
+	mv build/dl/scrcpy.tar.gz $@
+
+## clean: remove build output (keeps downloaded sing-box/scrcpy in vendor/)
 clean:
-	rm -r build app/.build
+	rm -rf build app/.build dist daemon/payload

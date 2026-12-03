@@ -89,10 +89,13 @@ final class PhoneMirror {
     // MARK: Helpers
 
     private static let searchPath = ["/opt/homebrew/bin", "/usr/local/bin"]
+    /// scrcpy + adb bundled by the prebuilt installer; last, so a Homebrew
+    /// install wins (same order as the daemon's findADB).
+    private static let bundled = "/usr/local/lib/cord/scrcpy"
 
     private static func find(_ name: String) -> String? {
         let env = ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":").map(String.init) ?? []
-        for dir in searchPath + env {
+        for dir in env + searchPath + [bundled] {
             let path = (dir as NSString).appendingPathComponent(name)
             if FileManager.default.isExecutableFile(atPath: path) { return path }
         }

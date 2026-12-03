@@ -40,9 +40,22 @@ Nothing is installed on the phone. On the first connect `cordd` pushes the sing-
 
 ## Install
 
-Requires an Apple Silicon Mac on macOS 14+, an arm64 Android phone, Go 1.26+, Xcode (Swift 6), `adb` (`brew install --cask android-platform-tools`) and `rsvg-convert` (`brew install librsvg`).
+Requires an Apple Silicon Mac on macOS 14+ and an arm64 Android phone. There are two ways to install: build from source on the Mac, or build one installer binary on a Mac that has the tools and copy it to the others (see [Setting up another Mac](#setting-up-another-mac)).
+
+Building from source needs:
+
+- full Xcode with Swift 6. The Command Line Tools alone can't build the app, because SwiftUI's macro plugins ship only with Xcode.
+- Homebrew
+- Go 1.26+ (any recent Go fetches the 1.26 toolchain itself)
+- `rsvg-convert` (`librsvg`)
+- `adb` (`android-platform-tools`)
+- `scrcpy`, only for Mirror
+
+`make setup` installs what it can and says how to get the rest:
 
 ```bash
+make setup       # Command Line Tools, brew install go librsvg scrcpy + android-platform-tools, checks Xcode
+make doctor      # checks the Mac, build tools, install and phone; prints the fix for anything missing
 make install     # fetch sing-box, build cordd + Cord.app, install launchd jobs (asks for sudo)
 ```
 
@@ -89,16 +102,36 @@ Logs and runtime state go in `/usr/local/var/cord`. Running `make install` again
 
 ### Setting up another Mac
 
-There is no prebuilt package yet, so each Mac builds from source:
+On a Mac that can already build Cord, make a self-contained installer:
 
-1. Install the requirements above, plus `brew install scrcpy` if you want Mirror.
-2. Clone this repo and run `make install`.
-3. Optionally run `make mcp-register` (no sudo) for Claude Code and Codex.
-4. Plug in the phone and accept **Allow USB debugging** again: each Mac has its own adb key in `~/.android`, so the phone asks once per Mac.
+```bash
+make dist        # dist/cord, plus dist/cord-<version>-macos-arm64.tar.gz and its .sha256
+```
+
+`dist/cord` is a single binary of about 75 MB. It is `cordd` with everything else built in: Cord.app, sing-box for the Mac and the phone, and the official scrcpy macOS release, which includes its own `adb`. The other Mac needs nothing else: no Xcode, Go or Homebrew. Copy the binary over (AirDrop, USB stick or `scp`), then run:
+
+```bash
+xattr -d com.apple.quarantine cord 2>/dev/null; chmod +x cord
+sudo ./cord install
+```
+
+What each command does:
+
+- `xattr`: removes the quarantine flag that AirDrop and browsers add. The binary is not notarised, so without this macOS refuses to run it.
+- `sudo ./cord install`: does the same as `make install`. It also puts scrcpy and `adb` in `/usr/local/lib/cord/scrcpy`. If the Mac already has an `adb` (Homebrew or `PATH`), Cord and Mirror use that one, so there is only ever one adb server version.
+
+To update, run a newer `cord install`. To remove, run `sudo /usr/local/lib/cord/cordd uninstall`. `cord version` prints the build.
+
+Then, on that Mac:
+
+1. Optionally run `/usr/local/lib/cord/cordd mcp-register` (no sudo) for Claude Code and Codex.
+2. Plug in the phone. On a laptop, macOS asks **Allow accessory to connect?**: click Allow.
+3. On the phone, accept **Allow USB debugging**. Each Mac has its own adb key in `~/.android`, so the phone asks once per Mac.
+4. If Cord doesn't start at login, check **System Settings → General → Login Items & Extensions**. `local.cord.daemon` and Cord must be allowed to run in the background.
 
 ## Mirror and control the phone from the Mac
 
-**Mirror** in the menu bar panel opens the phone's screen in a window on the Mac. Click and type in it to use the phone with your mouse and keyboard; click **Stop** or close the window to end it. It runs [scrcpy](https://github.com/Genymobile/scrcpy) against the phone on the USB cable, using the same adb as Cord, and keeps the phone's screen awake while mirrored. Install scrcpy once:
+**Mirror** in the menu bar panel opens the phone's screen in a window on the Mac. Click and type in it to use the phone with your mouse and keyboard; click **Stop** or close the window to end it. It runs [scrcpy](https://github.com/Genymobile/scrcpy) against the phone on the USB cable, using the same adb as Cord, and keeps the phone's screen awake while mirrored. The prebuilt installer (`make dist`) bundles scrcpy; for a source install, `make setup` installs it, or:
 
 ```bash
 brew install scrcpy

@@ -4,3 +4,7 @@
 /app/.build/
 *.log
 .DS_Store
+
+# Installer payload staged by make dist
+/daemon/payload/
+/dist/

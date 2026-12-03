@@ -79,7 +79,7 @@ func install() error {
 	appDst := filepath.Join("/Applications", appName)
 	_ = os.RemoveAll(appDst)
 	if payload != nil {
-		err = installPayload(appDst)
+		err = installPayload(libDir, appDst)
 	} else {
 		err = installFromRepo(repo, appDst)
 	}
@@ -243,19 +243,19 @@ func installFromRepo(repo, appDst string) error {
 
 // installPayload installs from the files embedded by `make dist`:
 //
-//	sing-box.gz, sing-box-android.gz  -> libDir
-//	scrcpy.tar.gz (official release)  -> libDir/scrcpy (scrcpy, scrcpy-server, adb)
+//	sing-box.gz, sing-box-android.gz  -> lib
+//	scrcpy.tar.gz (official release)  -> lib/scrcpy (scrcpy, scrcpy-server, adb)
 //	Cord.app.zip (ditto archive)      -> /Applications
-func installPayload(appDst string) error {
+func installPayload(lib, appDst string) error {
 	for from, to := range map[string]string{"sing-box.gz": "sing-box", "sing-box-android.gz": "sing-box-android"} {
 		if err := withGzip(from, func(r io.Reader) error {
-			return writeFile(filepath.Join(libDir, to), r, 0o755)
+			return writeFile(filepath.Join(lib, to), r, 0o755)
 		}); err != nil {
 			return fmt.Errorf("%s: %w", from, err)
 		}
 	}
 
-	dir := filepath.Join(libDir, "scrcpy")
+	dir := filepath.Join(lib, "scrcpy")
 	_ = os.RemoveAll(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
