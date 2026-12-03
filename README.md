@@ -2,74 +2,165 @@
 
 <h1 align="center">Cord</h1>
 
-<p align="center">Plug an Android phone into your Mac and get its mobile internet.<br>No phone app, no root, no kernel extension.<br>And let AI coding agents see and operate the phone over the same cable.</p>
+<p align="center">Connect an Android phone to your Mac with a USB cable. The Mac then uses the mobile data of the phone.<br>You do not install an app on the phone. You do not need root or a kernel extension.<br>AI coding agents on the Mac can also see and operate the phone through the same cable.</p>
 
-## Why
+## Requirements
 
-Most Android phones do USB tethering with RNDIS, a Microsoft protocol macOS doesn't support. Some phones can switch to NCM, which macOS does support, but many vendor builds (Realme, OPPO, OnePlus…) ignore that setting. Cord does what EasyTether does, using open-source parts:
+- A Mac with Apple silicon and macOS 14 or later.
+- An Android phone with an arm64 CPU.
+- A USB cable that can transfer data. A cable that can only charge does not work.
+
+## Install
+
+Do the three steps in sequence.
+
+### Step 1: Prepare the phone (one time)
+
+1. On the phone, enable **Developer options**.
+2. In Developer options, turn on **USB debugging**.
+3. Connect the phone to the Mac with the USB cable.
+4. On the phone, accept **Allow USB debugging**. Select **Always allow from this computer**.
+5. Set the USB mode to **File transfer**. Do not use **USB tethering**.
+6. If Developer options has **Default USB configuration**, set it to **File transfer**.
+7. Turn on mobile data.
+
+You do not install software on the phone. Cord copies its proxy to the phone at the first connection.
+
+### Step 2: Install Cord on the Mac
+
+Use procedure A or procedure B.
+
+#### A. Install with the installer binary (no build tools)
+
+The installer is one file, `cord`, of approximately 75 MB. It contains Cord.app, sing-box for the Mac and for the phone, and scrcpy with its own `adb`. The Mac does not need Xcode, Go or Homebrew.
+
+1. Open Terminal.
+2. Download the latest release and extract it:
+
+   ```bash
+   curl -fsSL https://github.com/peritissimus/cord/releases/latest/download/cord-macos-arm64.tar.gz | tar -xz
+   ```
+
+3. Install Cord. Enter your Mac password when sudo asks for it:
+
+   ```bash
+   sudo ./cord install
+   ```
+
+You can also download `cord-macos-arm64.tar.gz` from the [Releases page](https://github.com/peritissimus/cord/releases) with a browser. Each release also has a `.sha256` file to check the download.
+
+> **NOTE:** The binary is not notarised. If you download it with a browser or receive it with AirDrop, macOS adds a quarantine flag and does not run it. Remove the flag before step 3:
+>
+> ```bash
+> xattr -d com.apple.quarantine cord
+> ```
+
+To make your own installer binary, do procedure B, then run `make dist`. The binary is `dist/cord`. Copy it to the other Mac with AirDrop, a USB drive or `scp`, then do step 3 in the folder that contains it.
+
+#### B. Build from source
+
+You must install these two items yourself:
+
+- **Xcode** (the full app, with Swift 6), from the App Store. The Command Line Tools alone do not build the app, because the SwiftUI macro plugins are only in Xcode.
+- **Homebrew**, from <https://brew.sh>.
+
+`make setup` installs the other tools: the Command Line Tools, Go, `librsvg`, `scrcpy` and `android-platform-tools` (`adb`).
+
+1. Get the source:
+
+   ```bash
+   git clone https://github.com/peritissimus/cord.git && cd cord
+   ```
+
+2. Install the build tools:
+
+   ```bash
+   make setup
+   ```
+
+3. Check the Mac, the tools and the phone. The command shows the fix for each problem:
+
+   ```bash
+   make doctor
+   ```
+
+4. Build and install Cord. Enter your Mac password when sudo asks for it:
+
+   ```bash
+   make install
+   ```
+
+### Step 3: Connect the phone
+
+1. Connect the phone with the USB cable.
+2. On a laptop, macOS shows **Allow accessory to connect?**. Click **Allow**.
+3. If the phone shows **Allow USB debugging**, accept it. Each Mac has its own adb key, so the phone asks one time for each Mac.
+4. Make sure that the Cord icon in the menu bar shows that the phone is connected.
+
+The Mac now uses the mobile data of the phone. When you disconnect the phone, the Mac uses Wi-Fi again.
+
+If Cord does not start when you log in, open **System Settings → General → Login Items & Extensions**. Let `local.cord.daemon` and Cord run in the background.
+
+## Update and remove
+
+| Task | Source install | Installer binary |
+|---|---|---|
+| Update | `git pull`, then `make install` | Download the newer release, then run `sudo ./cord install` |
+| Remove | `make uninstall` | `sudo /usr/local/lib/cord/cordd uninstall` |
+| Show the version | `build/cordd version` | `./cord version` |
+
+## Daily commands
+
+```bash
+make status      # status as JSON, with "ipv6"
+make logs        # follow the daemon log (mac.log and phone.log are also in /usr/local/var/cord)
+make doctor      # find and fix problems
+```
+
+On a Mac with the installer binary, use `/usr/local/lib/cord/cordd status` and `tail -f /usr/local/var/cord/daemon.log`.
+
+## How it works
+
+Most Android phones use RNDIS for USB tethering. RNDIS is a Microsoft protocol, and macOS does not support it. Some phones can change to NCM, which macOS supports. But many vendor builds (Realme, OPPO, OnePlus and others) ignore that setting. Cord does the same work as EasyTether, with open-source parts:
 
 ```
 Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► sing-box on phone ─► mobile data
 ```
 
-- The phone side is [sing-box](https://github.com/SagerNet/sing-box) started from `adb shell` in `/data/local/tmp`. The adb shell user can use the network, so no app or root is needed.
-- The Mac side is sing-box in TUN mode, sending all traffic to that proxy. DNS is answered through the phone, and UDP is carried over TCP across the cable (the cable doesn't drop packets, so this costs little; from the phone on it is real UDP).
-- IPv6 is carried when the phone's network has it: on connect `cordd` pings a public IPv6 address from the phone, and if it answers, the TUN gets an IPv6 address and macOS gets an IPv6 route through Cord. If not, DNS returns IPv4 addresses only, so apps don't stall trying IPv6.
-- The TUN is registered with SystemConfiguration as a network service with its own DNS server, the way VPN clients do it, so the Mac stays online with Wi-Fi turned off.
+- **Phone side.** [sing-box](https://github.com/SagerNet/sing-box) runs from `adb shell` in `/data/local/tmp`. The adb shell user has network access, so Cord does not need an app or root.
+- **Mac side.** sing-box runs in TUN mode and sends all traffic to the proxy on the phone. The phone answers DNS. UDP goes over TCP on the cable. The cable does not drop packets, so this costs little. After the phone, the traffic is real UDP.
+- **IPv6.** At each connection, `cordd` sends a ping from the phone to a public IPv6 address. If the address answers, the TUN gets an IPv6 address and macOS gets an IPv6 route through Cord. If it does not answer, DNS gives only IPv4 addresses, so apps do not wait for IPv6.
+- **Network service.** Cord registers the TUN with SystemConfiguration as a network service with its own DNS server. VPN clients use the same method. Thus the Mac stays online when Wi-Fi is off.
 
-## Pieces
+The phone copy of sing-box is at `/data/local/tmp/sing-box`. At the first connection, the menu bar shows "Installing proxy on phone". At later connections, Cord copies it again only if the file is missing or has a different size. A new or factory-reset phone needs only Step 1.
 
-| Component | Runs as | What it does |
+## Components
+
+| Component | Runs as | Function |
 |---|---|---|
-| `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go. Watches adb for the phone, pushes the proxy, sets up the forward, the TUN and the network service, health-checks them, and tears everything down on unplug or failure. |
-| `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app: status, live speed with a traffic chart, signal and network type, data used against your plan, warnings, Pause/Resume, Reconnect, Mirror, setup hints. |
-| `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server so an AI agent can see and operate the phone over the same adb connection. |
+| `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go program. It finds the phone through adb, copies the proxy, and sets up the forward, the TUN and the network service. It checks them continuously. It removes all of them when you disconnect the phone or when a part fails. |
+| `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app. It shows the status, the speed with a traffic chart, the signal and network type, the data used against your plan, and warnings. It has Pause/Resume, Reconnect, Mirror and setup hints. |
+| `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server. An AI agent uses it to see and operate the phone through the same adb connection. |
 | Status API | — | `GET http://127.0.0.1:9091/status` (with `phone`, `usage` and `warnings`), `GET`/`POST /usage`, `POST /pause`, `/resume`, `/restart`. |
-| Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/> (every live connection). |
+| Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/>. It shows each live connection. |
 
-`cordd` runs `adb` as your user, so your existing `~/.android` keys are used. The binaries are installed root-owned in `/usr/local/lib/cord`, so nothing in your home directory runs as root.
+`cordd` runs `adb` as your user, so it uses your `~/.android` keys. The binaries are in `/usr/local/lib/cord` and root owns them. Thus no file in your home folder runs as root.
 
-## Phone setup (once)
+### Installed files
 
-1. Enable Developer options and turn on **USB debugging**.
-2. Plug in and accept **Allow USB debugging** (tick "always allow").
-3. Set the USB mode to **File transfer**, not USB tethering. If the phone has **Default USB configuration** in Developer options, set it to File transfer too.
-4. Mobile data on.
+`make install` downloads sing-box for the Mac and the phone into `vendor/`. It builds `build/cordd` and `build/Cord.app`. Then it runs `sudo build/cordd install`, which:
 
-Nothing is installed on the phone. On the first connect `cordd` pushes the sing-box proxy to `/data/local/tmp/sing-box` (the menu bar shows "Installing proxy on phone"), and on later connects it pushes again only if the file is missing or a different size. A new or factory-reset phone needs only the steps above; it must be arm64, since only the `android-arm64` sing-box is fetched.
+- copies `cordd`, `sing-box` and `sing-box-android` into `/usr/local/lib/cord` (root owns them)
+- copies `Cord.app` into `/Applications`
+- registers the daemon in `/Library/LaunchDaemons/` and the menu bar app in `~/Library/LaunchAgents/` with launchd. It stops an older copy first.
 
-## Install
+`sudo ./cord install` does the same. It also puts scrcpy and `adb` in `/usr/local/lib/cord/scrcpy`. If the Mac already has an `adb` (from Homebrew or on `PATH`), Cord and Mirror use that `adb`. Thus only one adb server version runs.
 
-Requires an Apple Silicon Mac on macOS 14+ and an arm64 Android phone. There are two ways to install: build from source on the Mac, or build one installer binary on a Mac that has the tools and copy it to the others (see [Setting up another Mac](#setting-up-another-mac)).
+Logs and runtime state are in `/usr/local/var/cord`. When you install again, Cord updates in place.
 
-Building from source needs:
+## Measure the speed
 
-- full Xcode with Swift 6. The Command Line Tools alone can't build the app, because SwiftUI's macro plugins ship only with Xcode.
-- Homebrew
-- Go 1.26+ (any recent Go fetches the 1.26 toolchain itself)
-- `rsvg-convert` (`librsvg`)
-- `adb` (`android-platform-tools`)
-- `scrcpy`, only for Mirror
-
-`make setup` installs what it can and says how to get the rest:
-
-```bash
-make setup       # Command Line Tools, brew install go librsvg scrcpy + android-platform-tools, checks Xcode
-make doctor      # checks the Mac, build tools, install and phone; prints the fix for anything missing
-make install     # fetch sing-box, build cordd + Cord.app, install launchd jobs (asks for sudo)
-```
-
-From then on, plug in the phone and it connects. Unplug it and the Mac falls back to Wi-Fi.
-
-```bash
-make status      # JSON status, including "ipv6"
-make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/cord)
-make uninstall
-```
-
-### Measuring it
-
-`build/cordd bench` (no sudo) measures each part of the path while Cord is connected, so you can see where speed is lost:
+`build/cordd bench` measures each part of the path while Cord is connected. It does not need sudo. Use it to find where the speed decreases:
 
 ```
 USB phone→Mac          280 Mbit/s
@@ -84,84 +175,50 @@ ping via tunnel        no replies (Cord doesn't carry ping; use the phone figure
 ping on phone          51.2 ms
 ```
 
-- **USB** goes through an `adb forward` to netcat on the phone, the same path the tunnel uses: the ceiling the cable allows (about 280 Mbit/s on USB 2).
-- **Download, upload, UDP and IPv6** bind their sockets to `utun99`, so they measure Cord even with Wi-Fi on. Downloads come from Cloudflare's speed test and use mobile data (`-mb` sets the size, default 25; `-streams` the parallel streams, default 4; `-no-usb` skips the USB test).
-- **Latency** is an HTTP round trip on a warm connection. A bare TCP connect is answered by the Mac-side stack and says nothing about the network.
+- **USB** uses an `adb forward` to netcat on the phone. The tunnel uses the same path. This is the maximum speed of the cable: approximately 280 Mbit/s on USB 2.
+- **Download, upload, UDP and IPv6** bind their sockets to `utun99`. Thus they measure Cord also when Wi-Fi is on. Downloads come from the Cloudflare speed test and use mobile data. Options: `-mb` sets the size (default 25), `-streams` sets the parallel streams (default 4), `-no-usb` skips the USB test.
+- **Latency** is an HTTP round trip on a warm connection. The Mac-side stack answers a bare TCP connect, so a connect time tells nothing about the network.
 
-On the RMX3241, a download run on the phone itself got the same speed as through Cord (116–137 Mbit/s), so Cord's overhead is within the noise and the mobile signal sets the speed until it reaches the USB ceiling.
-
-### What `make install` puts where
-
-`make install` downloads sing-box for the Mac and the phone into `vendor/`, builds `build/cordd` and `build/Cord.app`, then runs `sudo build/cordd install`, which:
-
-- copies `cordd`, `sing-box` and `sing-box-android` into `/usr/local/lib/cord` (root-owned)
-- copies `Cord.app` into `/Applications`
-- registers the daemon at `/Library/LaunchDaemons/` and the menu bar app at `~/Library/LaunchAgents/` with launchd, stopping any older copy first
-
-Logs and runtime state go in `/usr/local/var/cord`. Running `make install` again upgrades in place.
-
-### Setting up another Mac
-
-On a Mac that can already build Cord, make a self-contained installer:
-
-```bash
-make dist        # dist/cord, plus dist/cord-<version>-macos-arm64.tar.gz and its .sha256
-```
-
-`dist/cord` is a single binary of about 75 MB. It is `cordd` with everything else built in: Cord.app, sing-box for the Mac and the phone, and the official scrcpy macOS release, which includes its own `adb`. The other Mac needs nothing else: no Xcode, Go or Homebrew. Copy the binary over (AirDrop, USB stick or `scp`), then run:
-
-```bash
-xattr -d com.apple.quarantine cord 2>/dev/null; chmod +x cord
-sudo ./cord install
-```
-
-What each command does:
-
-- `xattr`: removes the quarantine flag that AirDrop and browsers add. The binary is not notarised, so without this macOS refuses to run it.
-- `sudo ./cord install`: does the same as `make install`. It also puts scrcpy and `adb` in `/usr/local/lib/cord/scrcpy`. If the Mac already has an `adb` (Homebrew or `PATH`), Cord and Mirror use that one, so there is only ever one adb server version.
-
-To update, run a newer `cord install`. To remove, run `sudo /usr/local/lib/cord/cordd uninstall`. `cord version` prints the build.
-
-Then, on that Mac:
-
-1. Optionally run `/usr/local/lib/cord/cordd mcp-register` (no sudo) for Claude Code and Codex.
-2. Plug in the phone. On a laptop, macOS asks **Allow accessory to connect?**: click Allow.
-3. On the phone, accept **Allow USB debugging**. Each Mac has its own adb key in `~/.android`, so the phone asks once per Mac.
-4. If Cord doesn't start at login, check **System Settings → General → Login Items & Extensions**. `local.cord.daemon` and Cord must be allowed to run in the background.
+On the RMX3241, a download on the phone got the same speed as a download through Cord (116–137 Mbit/s). Thus the overhead of Cord is in the noise. The mobile signal sets the speed, up to the USB limit.
 
 ## Modem status, data plan and warnings
 
-While connected, `cordd` reads the phone's radio and battery every 10 seconds, the way a 5G hotspot shows them on its screen, and the menu bar panel shows:
+While the phone is connected, `cordd` reads the radio and battery of the phone every 10 seconds. The menu bar panel shows this data, as a 5G hotspot shows it on its screen:
 
-- **Network:** signal bars, network type as the phone's status bar shows it (`5G NSA`, `5G SA`, `5G+`, `LTE+`, `LTE`…), carrier, and the bands in use (`B3+n78`: an LTE anchor on band 3 with a 5G carrier on n78). On dual-SIM phones it reads the SIM that carries mobile data.
+- **Network:** signal bars, the network type as the status bar of the phone shows it (`5G NSA`, `5G SA`, `5G+`, `LTE+`, `LTE` and others), the carrier, and the bands in use. Example: `B3+n78` is an LTE anchor on band 3 with a 5G carrier on n78. On a dual-SIM phone, Cord reads the SIM that has mobile data.
 - **Signal:** RSRP in dBm for LTE and 5G.
-- **Phone:** battery, charging state and temperature.
-- **Data plan:** data used in the current billing cycle. Click it (or **⋯ → Data Plan…**) to set the period, **monthly** with a reset day or **daily** for plans with a daily allowance, and an allowance in GB. The counter is kept in `/usr/local/var/cord/usage.json` across reconnects and restarts, and counts only traffic through Cord.
+- **Phone:** battery level, charge state and temperature.
+- **Data plan:** the data used in the current billing period. Click it, or click **⋯ → Data Plan…**, to set the period and an allowance in GB. The period is **monthly** with a reset day, or **daily** for plans with a daily allowance. Cord keeps the counter in `/usr/local/var/cord/usage.json` across reconnects and restarts. It counts only traffic through Cord.
 
-It warns in the panel, and with a notification for the urgent ones, when:
+Cord shows a warning in the panel for each condition below. For urgent conditions, it also sends a notification.
 
-| Warning | Why it matters |
+| Warning | Why it is important |
 |---|---|
-| Mobile data off or no signal | The cable is fine and Cord shows connected, but nothing will load. |
-| Roaming | Data may cost extra. |
-| Battery above 42 °C (warm) or 46 °C (too hot) | A phone in a case, in the sun or under a laptop throttles its modem and may stop charging. |
-| At 100% on the cable for 3 days | Keeping a battery full wears it out. Turn on the phone's charge limit or optimised charging if it has one (Android offers no way to set it over adb without root). |
-| 80% and 100% of the plan used | Before the carrier cuts speed or charges for more. |
+| Mobile data off, or no signal | The cable is good and Cord shows connected, but no page loads. |
+| Roaming | Data can cost more. |
+| Battery above 42 °C (warm) or 46 °C (too hot) | A phone in a case, in the sun or under a laptop slows its modem and can stop charging. |
+| At 100% on the cable for 3 days | A battery that stays full wears out. Turn on the charge limit or optimised charging of the phone, if it has one. Android has no adb command to set it without root. |
+| 80% and 100% of the plan used | You get the warning before the carrier decreases the speed or charges for more data. |
 
-The phone doesn't go into Doze while it's charging, and the cable keeps it charging, so Android's battery saving doesn't stop the proxy.
+The phone does not go into Doze while it charges, and the cable keeps it charging. Thus Android battery saving does not stop the proxy.
 
-Set the plan from a script with the API:
+To set the plan from a script, use the API:
 
 ```bash
 curl -X POST 127.0.0.1:9091/usage -d '{"period":"daily","reset_day":1,"cap_bytes":2000000000}'
+```
+
+```bash
 curl -X POST 127.0.0.1:9091/usage -d '{"period":"monthly","reset_day":15,"cap_bytes":50000000000,"reset":true}'
 ```
 
-`reset_day` is 1–28; `cap_bytes` 0 means no allowance; `reset` zeroes the counter.
+`reset_day` is 1–28. `cap_bytes` 0 means no allowance. `reset` sets the counter to zero.
 
 ## Mirror and control the phone from the Mac
 
-**Mirror** in the menu bar panel opens the phone's screen in a window on the Mac. Click and type in it to use the phone with your mouse and keyboard; click **Stop** or close the window to end it. It runs [scrcpy](https://github.com/Genymobile/scrcpy) against the phone on the USB cable, using the same adb as Cord, and keeps the phone's screen awake while mirrored. The prebuilt installer (`make dist`) bundles scrcpy; for a source install, `make setup` installs it, or:
+Click **Mirror** in the menu bar panel. The screen of the phone opens in a window on the Mac. Click and type in the window to operate the phone with your mouse and keyboard. To stop, click **Stop** or close the window.
+
+Mirror runs [scrcpy](https://github.com/Genymobile/scrcpy) on the phone on the USB cable, with the same adb as Cord. It keeps the screen of the phone on while it mirrors. The installer binary contains scrcpy. For a source install, `make setup` installs it. You can also install it with:
 
 ```bash
 brew install scrcpy
@@ -169,25 +226,35 @@ brew install scrcpy
 
 ## Phone control for AI agents (MCP)
 
-Once the phone is on the cable with USB debugging allowed, an agent on the Mac can reach it through `adb`. Driving it with raw `adb` commands and screenshots works, but badly: the agent guesses tap positions from images, a swipe meant for the lock screen types into a text box, Back closes the app instead of a menu, and a sleeping phone returns a black screenshot. `cordd mcp` gives the agent what those mistakes showed it was missing.
+When the phone is on the cable with USB debugging allowed, an agent on the Mac can operate it through `adb`. Raw `adb` commands and screenshots work, but badly. The agent guesses tap positions from images. A swipe for the lock screen types into a text box. Back closes the app and not the menu. A phone that sleeps gives a black screenshot. `cordd mcp` gives the agent the data that it needs to prevent these errors:
 
-- **Named buttons, not pixels.** `ui_tree` reads Android's own description of the screen (`uiautomator dump`) and lists each element with its label and tap centre, so the agent taps "About device" rather than `(571, 2233)`.
-- **See the result of every action.** Each tap, swipe, keypress or app launch returns the screen as it looks afterwards. No second call to check.
-- **Handle a real phone.** Tools wake the screen if it's asleep, `wait_for` waits while an app loads, and `scroll_to` scrolls until something comes into view and stops at the end of a list.
+- **Named buttons, not pixels.** `ui_tree` reads the Android description of the screen (`uiautomator dump`). It lists each element with its label and tap center. Thus the agent taps "About device" and not `(571, 2233)`.
+- **The result of each action.** Each tap, swipe, key press or app launch returns the screen after the action. The agent does not need a second call to check.
+- **Real phone behavior.** The tools wake the screen if it sleeps. `wait_for` waits while an app loads. `scroll_to` scrolls until an item is on the screen, and stops at the end of a list.
 
-It is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, built with the official Go SDK. It runs as your user, never as root, and is separate from the tethering daemon: it only needs `adb`, so it works whether or not tethering is active.
+It is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It uses the official Go SDK. It runs as your user, never as root. It is separate from the tethering daemon and needs only `adb`. Thus it works when tethering is on or off.
 
-### Register it
+### Register the server
+
+Do not use sudo, because the client configs are in your home folder.
 
 ```bash
-make mcp-register          # every installed client (Claude Code, Codex)
-build/cordd mcp-register -claude    # or just one: -claude / -codex
-make mcp-unregister        # remove it again
+make mcp-register                   # all installed clients (Claude Code, Codex)
 ```
 
-Run it without sudo, since client configs live in your home directory. It uses each client's own CLI: Claude Code gets a user-scope server (`claude mcp add --scope user`), Codex gets `[mcp_servers.cord]` in `~/.codex/config.toml` (`codex mcp add`). Start a new session in the client afterwards.
+```bash
+build/cordd mcp-register -claude    # one client only: -claude or -codex
+```
 
-For any other MCP client, point it at the binary:
+```bash
+make mcp-unregister                 # remove the server
+```
+
+With the installer binary, use `/usr/local/lib/cord/cordd mcp-register`.
+
+The command uses the CLI of each client. Claude Code gets a user-scope server (`claude mcp add --scope user`). Codex gets `[mcp_servers.cord]` in `~/.codex/config.toml` (`codex mcp add`). After you register, start a new session in the client.
+
+For a different MCP client, set the binary in its config:
 
 ```json
 {
@@ -199,26 +266,26 @@ For any other MCP client, point it at the binary:
 
 ### Tools
 
-| Tool | What it does |
+| Tool | Function |
 |---|---|
-| `device_info` | Model, Android version, operator, network type and signal, battery and charging, storage, screen state, app in front |
-| `ui_tree` | On-screen elements with labels, ids and tap centres; cheaper and more precise than a screenshot. Optional `filter` |
-| `screenshot` | Screen as a downscaled JPEG, plus the factor to convert image pixels to device pixels |
-| `wait_for` | Wait until an element appears (or with `gone`, disappears), up to `timeout_s` |
-| `tap_text`, `tap` | Tap an element found by label, description or id (best match first, `index` for others), or tap coordinates |
-| `long_press` | Long-press by query or coordinates (menus, selection, drag handles) |
-| `scroll_to` | Scroll until a match is on screen; `tap: true` taps it once found |
-| `swipe` | Scroll by `direction`, or swipe between two points |
-| `type_text`, `clear_field` | Type ASCII into the focused field; empty a field (falls back to the one field holding text) |
-| `key` | home, back, recents, enter, delete, tab, escape, power, wake, sleep, volume, or any `KEYCODE_*` |
-| `open_app`, `list_apps` | Open an app by package or common name (chrome, gemini, settings…); list packages |
-| `open_link`, `app_links` | Open a URL or deep link as a VIEW intent, optionally in a given app (e.g. `https://blinkit.com/s/?q=milk` lands on Blinkit's search results); list the schemes, hosts and paths an app handles |
+| `device_info` | Model, Android version, operator, network type and signal, battery and charge state, storage, screen state, app in front |
+| `ui_tree` | Elements on the screen with labels, ids and tap centers. It costs less and is more accurate than a screenshot. Optional `filter` |
+| `screenshot` | The screen as a smaller JPEG, with the factor that changes image pixels to device pixels |
+| `wait_for` | Waits until an element appears (or, with `gone`, disappears), for a maximum of `timeout_s` |
+| `tap_text`, `tap` | Taps an element found by label, description or id (best match first, `index` for others), or taps coordinates |
+| `long_press` | Long press by query or coordinates (menus, selection, drag handles) |
+| `scroll_to` | Scrolls until a match is on the screen. `tap: true` taps it when found |
+| `swipe` | Scrolls in a `direction`, or swipes between two points |
+| `type_text`, `clear_field` | Types ASCII into the focused field. Clears a field (if no field has focus, it clears the one field with text) |
+| `key` | home, back, recents, enter, delete, tab, escape, power, wake, sleep, volume, or a `KEYCODE_*` |
+| `open_app`, `list_apps` | Opens an app by package or common name (chrome, gemini, settings and others). Lists packages |
+| `open_link`, `app_links` | Opens a URL or deep link as a VIEW intent, optionally in a specified app. Example: `https://blinkit.com/s/?q=milk` opens the Blinkit search results. Lists the schemes, hosts and paths that an app accepts |
 
-Action tools accept `no_observe: true` to skip returning the screen. All coordinates are device pixels.
+Action tools accept `no_observe: true`. Then they do not return the screen. All coordinates are device pixels.
 
 ### What the agent sees
 
-`ui_tree` on the Settings app (trimmed):
+`ui_tree` on the Settings app (shortened):
 
 ```
 app: com.android.settings
@@ -229,53 +296,56 @@ app: com.android.settings
 (444,209) "Search" AutoCompleteTextView #search_src_text [tap,focused]
 ```
 
-Asked to *open Settings, go to About device and read the Android version*, a fresh Claude Code session needed three calls: `open_app("settings")` → `scroll_to("About device", tap=true)` → `key("home")`, reading "Android 13" from the screen returned by the second.
+Task: *open Settings, go to About device and read the Android version*. A new Claude Code session used three calls: `open_app("settings")` → `scroll_to("About device", tap=true)` → `key("home")`. It read "Android 13" from the screen that the second call returned.
 
 ### Safety
 
-The phone holds your accounts, so the server stays narrow:
+The phone holds your accounts. Thus the server does only a small set of operations:
 
-- No general shell tool: only the fixed set above.
-- Password fields are masked in `ui_tree` (`•••• (password field)`), so their contents never leave the phone.
-- The server's instructions tell agents never to type passwords, PINs, OTPs or payment details, and to confirm with you before sending messages, buying, deleting, or changing account settings.
-- Clients ask before each tool call by default. `codex exec` cannot ask, so tool calls there fail unless you approve specific tools yourself (`approval_mode = "approve"` under `[mcp_servers.cord.tools.<tool>]`); approving the read-only ones (`device_info`, `ui_tree`, `screenshot`, `wait_for`, `list_apps`, `app_links`) is the cautious choice.
+- There is no general shell tool. There is only the fixed set of tools above.
+- `ui_tree` masks password fields (`•••• (password field)`). Their contents do not leave the phone.
+- The instructions of the server tell agents to never type passwords, PINs, OTPs or payment details. They also tell agents to ask you before they send messages, buy, delete, or change account settings.
+- By default, clients ask you before each tool call. `codex exec` cannot ask. Thus tool calls there fail, unless you approve specific tools yourself (`approval_mode = "approve"` under `[mcp_servers.cord.tools.<tool>]`). The safe choice is to approve only the read-only tools: `device_info`, `ui_tree`, `screenshot`, `wait_for`, `list_apps` and `app_links`.
 
-### Troubleshooting
+## Troubleshooting
+
+First, run `make doctor`. It shows the fix for each problem that it finds.
 
 | Symptom | Fix |
 |---|---|
-| "no phone connected over adb" | Check the cable, USB debugging, and that `adb devices` lists the phone. |
+| "no phone connected over adb" | Check the cable and USB debugging. Make sure that `adb devices` shows the phone. |
 | "not authorised" | Unlock the phone and accept **Allow USB debugging**. |
-| Phone disappears from `adb` | Its USB mode is set to **USB tethering**, which hides adb on many phones. Switch it to File transfer or Charging only; Cord does the tethering itself. |
-| Black screenshot or empty `ui_tree` | Banking apps and password screens block capture; use the phone directly there. Animations can also briefly block the UI dump, so retry. |
-| Client shows the server as failed | `/usr/local/lib/cord/cordd` is older than this feature: run `sudo build/cordd install`, then re-run `make mcp-register`. |
-| New tools don't appear | Start a new client session; servers load at session start. |
+| The phone disappears from `adb` | The USB mode is **USB tethering**. On many phones this mode hides adb. Set it to **File transfer** or **Charging only**. Cord does the tethering itself. |
+| Black screenshot or empty `ui_tree` | Banking apps and password screens block capture. Use the phone directly on these screens. Animations can also block the UI dump for a short time. Try again. |
+| The MCP client shows the server as failed | `/usr/local/lib/cord/cordd` is older than the MCP feature. Run `sudo build/cordd install`, then run `make mcp-register` again. |
+| New tools do not appear | Start a new client session. Clients load servers when a session starts. |
+| Cord does not start at login | In **System Settings → General → Login Items & Extensions**, let `local.cord.daemon` and Cord run in the background. |
 
 ## Limits
 
-- ICMP (`ping`, `traceroute`) isn't carried: sing-box can't send it through the phone's SOCKS proxy, so the Mac rejects it rather than answering it itself. Use `cordd bench` for the phone's real ping.
-- IPv6 uses a private (ULA) address on the Mac, translated on the phone. IPv6-only sites work, but macOS prefers IPv4 for sites that have both.
-- Speed depends on the phone's mobile signal, up to about 280 Mbit/s on a USB 2 phone.
-- The data counter only sees traffic through Cord. The carrier's figure also includes the phone's own use, so set the allowance a little below your plan.
-- Agents can only type ASCII through `adb` (no emoji, ₹ or Indic scripts yet).
-- Screens that block capture (banking apps, PIN entry) are invisible to `screenshot` and `ui_tree`.
-- Tested with a Realme RMX3241 (Android 13) and macOS on Apple Silicon.
+- Cord does not carry ICMP (`ping`, `traceroute`). sing-box cannot send it through the SOCKS proxy of the phone. Thus the Mac rejects ICMP and does not answer it itself. To get the real ping of the phone, use `cordd bench`.
+- On the Mac, IPv6 uses a private (ULA) address. The phone translates it. IPv6-only sites work. For sites with IPv4 and IPv6, macOS prefers IPv4.
+- The mobile signal of the phone sets the speed, up to approximately 280 Mbit/s on a USB 2 phone.
+- The data counter counts only traffic through Cord. The carrier also counts the data that the phone uses itself. Thus set the allowance a little below your plan.
+- Agents can type only ASCII through `adb`. Emoji, ₹ and Indic scripts do not work yet.
+- `screenshot` and `ui_tree` cannot see screens that block capture (banking apps, PIN entry).
+- Tested with a Realme RMX3241 (Android 13) and macOS on Apple silicon.
 
 ## Roadmap
 
-The goal is parity with a dedicated 5G modem or portable hotspot, using a spare phone on a cable.
+The goal: a spare phone on a cable does the same work as a 5G modem or a portable hotspot.
 
-| Phase | What | Status |
+| Phase | Scope | Status |
 |---|---|---|
-| 1. Real network link | `cordd bench`; IPv6 when the phone has it; ping rejected instead of answered locally; throughput checked against the phone's own speed | Done. Cord's overhead is within the noise: the mobile signal sets the speed, up to the USB 2 ceiling (~280 Mbit/s) |
-| 2. Modem status | Network type, carrier, bands, signal, battery and temperature in the menu bar; data used per billing cycle (monthly or daily) with an allowance | Done |
-| 3. Always-on safety | Warnings for mobile data off or no signal, roaming, heat, battery held at 100%, and the allowance; notifications for the urgent ones | Done. Doze needs no handling (the phone doesn't doze while charging); a charge limit can't be set over adb without root, so Cord warns instead |
-| 4. Installer | `make setup`, `make doctor`, and a self-contained `make dist` binary for Macs without Go, Xcode or Homebrew | Done, except signing: the binary isn't Developer ID signed or notarised (needs a paid Apple Developer account), and there are no automatic updates |
-| 5. Extras | Sharing the connection with other devices, SMS inbox, USSD balance codes, Linux | Dropped (below) |
+| 1. Real network link | `cordd bench`; IPv6 when the phone has it; ping rejected, not answered locally; speed compared with the speed on the phone | Done. The overhead of Cord is in the noise. The mobile signal sets the speed, up to the USB 2 limit (~280 Mbit/s) |
+| 2. Modem status | Network type, carrier, bands, signal, battery and temperature in the menu bar; data used for each billing period (monthly or daily) with an allowance | Done |
+| 3. Always-on safety | Warnings for mobile data off or no signal, roaming, heat, battery at 100% for a long time, and the allowance; notifications for the urgent warnings | Done. Doze needs no work (the phone does not doze while it charges). adb cannot set a charge limit without root, so Cord shows a warning |
+| 4. Installer | `make setup`, `make doctor`, and a self-contained `make dist` binary for Macs without Go, Xcode or Homebrew | Done, but: the binary is not Developer ID signed or notarised (this needs a paid Apple Developer account), and there are no automatic updates. Releases are built by hand with `make dist` |
+| 5. Extras | Share the connection with other devices, SMS inbox, USSD balance codes, Linux | Dropped (see below) |
 
-Dropped, and why:
+Dropped items, and why:
 
-- **Sharing the connection (Wi-Fi hotspot from the Mac).** macOS Internet Sharing won't share from Cord's tunnel: it only shares from a network service in System Settings, and with an inactive placeholder source it never starts. Pointing its config at `utun99` got the sharing service running but was never proven end to end. Not worth a fragile hack.
-- **USSD balance codes** (`*121#` and similar). Codes and reply formats differ by carrier and change, and replies arrive as a system pop-up that would have to be scraped off the screen. Cord's own data counter covers a phone used only as a modem; dial the code on the phone (or through Mirror) when you want the carrier's figure.
-- **SMS inbox.** The main use, carrier usage alerts, is covered by Cord's allowance warnings, and reading SMS over adb would expose OTPs and personal messages.
-- **Linux.** Cord is macOS-specific (utun, SystemConfiguration, launchd, the menu bar app); a port is a separate project.
+- **Share the connection (Wi-Fi hotspot from the Mac).** macOS Internet Sharing does not share from the tunnel of Cord. It shares only from a network service in System Settings. With an inactive placeholder source, it does not start. When its config pointed to `utun99`, the sharing service started, but a full end-to-end test did not pass. A fragile workaround is not worth the risk.
+- **USSD balance codes** (`*121#` and similar). Each carrier has different codes and reply formats, and they change. The reply comes as a system pop-up, so Cord would have to read it from the screen. The data counter of Cord is sufficient for a phone used only as a modem. To get the carrier figure, dial the code on the phone or through Mirror.
+- **SMS inbox.** The main use is carrier usage alerts, and the allowance warnings of Cord do this. Also, SMS access over adb would show OTPs and personal messages.
+- **Linux.** Cord is specific to macOS (utun, SystemConfiguration, launchd, the menu bar app). A port is a separate project.

@@ -82,6 +82,7 @@ logs:
 
 ## dist: one self-contained installer binary for other Macs (no Go, Xcode or Homebrew
 ## needed there): cordd with Cord.app, sing-box (Mac + phone) and scrcpy + adb inside.
+## Release assets: dist/cord-macos-arm64.tar.gz and its .sha256.
 ## On the other Mac: sudo ./cord install
 dist: deps app vendor/scrcpy.tar.gz
 	rm -rf daemon/payload && mkdir -p daemon/payload dist
@@ -94,6 +95,8 @@ dist: deps app vendor/scrcpy.tar.gz
 	codesign --force --sign - dist/cord
 	tar -czf $(DIST).tar.gz -C dist cord
 	cd dist && shasum -a 256 $(notdir $(DIST)).tar.gz > $(notdir $(DIST)).tar.gz.sha256
+	cp $(DIST).tar.gz dist/cord-macos-arm64.tar.gz
+	cd dist && shasum -a 256 cord-macos-arm64.tar.gz > cord-macos-arm64.tar.gz.sha256
 	@ls -lh dist/cord $(DIST).tar.gz
 
 ## scrcpy for the installer: official macOS release (scrcpy, scrcpy-server, adb), checksum-verified
