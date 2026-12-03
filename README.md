@@ -13,7 +13,8 @@ Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► si
 ```
 
 - The phone side is [sing-box](https://github.com/SagerNet/sing-box) started from `adb shell` in `/data/local/tmp`. The adb shell user can use the network, so no app or root is needed.
-- The Mac side is sing-box in TUN mode, sending all traffic to that proxy. DNS is answered through the phone, and UDP is carried over TCP.
+- The Mac side is sing-box in TUN mode, sending all traffic to that proxy. DNS is answered through the phone, and UDP is carried over TCP across the cable (the cable doesn't drop packets, so this costs little; from the phone on it is real UDP).
+- IPv6 is carried when the phone's network has it: on connect `cordd` pings a public IPv6 address from the phone, and if it answers, the TUN gets an IPv6 address and macOS gets an IPv6 route through Cord. If not, DNS returns IPv4 addresses only, so apps don't stall trying IPv6.
 - The TUN is registered with SystemConfiguration as a network service with its own DNS server, the way VPN clients do it, so the Mac stays online with Wi-Fi turned off.
 
 ## Pieces
@@ -48,10 +49,33 @@ make install     # fetch sing-box, build cordd + Cord.app, install launchd jobs 
 From then on, plug in the phone and it connects. Unplug it and the Mac falls back to Wi-Fi.
 
 ```bash
-make status      # JSON status
+make status      # JSON status, including "ipv6"
 make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/cord)
 make uninstall
 ```
+
+### Measuring it
+
+`build/cordd bench` (no sudo) measures each part of the path while Cord is connected, so you can see where speed is lost:
+
+```
+USB phone→Mac          280 Mbit/s
+USB Mac→phone          262 Mbit/s
+latency (HTTP)         70.8 ms median, 68.4 ms min
+download 1 stream      137 Mbit/s
+download 4 streams     198 Mbit/s
+upload 1 stream        51 Mbit/s
+UDP (STUN)             ok, 49.4 ms, public 223.237.171.250:57551
+IPv6                   ok
+ping via tunnel        no replies (Cord doesn't carry ping; use the phone figure below)
+ping on phone          51.2 ms
+```
+
+- **USB** goes through an `adb forward` to netcat on the phone, the same path the tunnel uses: the ceiling the cable allows (about 280 Mbit/s on USB 2).
+- **Download, upload, UDP and IPv6** bind their sockets to `utun99`, so they measure Cord even with Wi-Fi on. Downloads come from Cloudflare's speed test and use mobile data (`-mb` sets the size, default 25; `-streams` the parallel streams, default 4; `-no-usb` skips the USB test).
+- **Latency** is an HTTP round trip on a warm connection. A bare TCP connect is answered by the Mac-side stack and says nothing about the network.
+
+On the RMX3241, a download run on the phone itself got the same speed as through Cord (116–137 Mbit/s), so Cord's overhead is within the noise and the mobile signal sets the speed until it reaches the USB ceiling.
 
 ### What `make install` puts where
 
@@ -166,8 +190,9 @@ The phone holds your accounts, so the server stays narrow:
 
 ## Limits
 
-- ICMP (`ping`) isn't carried. UDP goes over TCP, so it works but is less efficient (calls, games, QUIC).
-- Speed depends on the phone's mobile signal, not on USB.
+- ICMP (`ping`, `traceroute`) isn't carried: sing-box can't send it through the phone's SOCKS proxy, so the Mac rejects it rather than answering it itself. Use `cordd bench` for the phone's real ping.
+- IPv6 uses a private (ULA) address on the Mac, translated on the phone. IPv6-only sites work, but macOS prefers IPv4 for sites that have both.
+- Speed depends on the phone's mobile signal, up to about 280 Mbit/s on a USB 2 phone.
 - Agents can only type ASCII through `adb` (no emoji, ₹ or Indic scripts yet).
 - Screens that block capture (banking apps, PIN entry) are invisible to `screenshot` and `ui_tree`.
 - Tested with a Realme RMX3241 (Android 13) and macOS on Apple Silicon.
