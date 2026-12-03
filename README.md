@@ -35,6 +35,8 @@ Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► si
 3. Set the USB mode to **File transfer**, not USB tethering. If the phone has **Default USB configuration** in Developer options, set it to File transfer too.
 4. Mobile data on.
 
+Nothing is installed on the phone. On the first connect `cordd` pushes the sing-box proxy to `/data/local/tmp/sing-box` (the menu bar shows "Installing proxy on phone"), and on later connects it pushes again only if the file is missing or a different size. A new or factory-reset phone needs only the steps above; it must be arm64, since only the `android-arm64` sing-box is fetched.
+
 ## Install
 
 Requires an Apple Silicon Mac on macOS 14+, an arm64 Android phone, Go 1.26+, Xcode (Swift 6), `adb` (`brew install --cask android-platform-tools`) and `rsvg-convert` (`brew install librsvg`).
@@ -50,6 +52,25 @@ make status      # JSON status
 make logs        # follow daemon log (also mac.log / phone.log in /usr/local/var/cord)
 make uninstall
 ```
+
+### What `make install` puts where
+
+`make install` downloads sing-box for the Mac and the phone into `vendor/`, builds `build/cordd` and `build/Cord.app`, then runs `sudo build/cordd install`, which:
+
+- copies `cordd`, `sing-box` and `sing-box-android` into `/usr/local/lib/cord` (root-owned)
+- copies `Cord.app` into `/Applications`
+- registers the daemon at `/Library/LaunchDaemons/` and the menu bar app at `~/Library/LaunchAgents/` with launchd, stopping any older copy first
+
+Logs and runtime state go in `/usr/local/var/cord`. Running `make install` again upgrades in place.
+
+### Setting up another Mac
+
+There is no prebuilt package yet, so each Mac builds from source:
+
+1. Install the requirements above, plus `brew install scrcpy` if you want Mirror.
+2. Clone this repo and run `make install`.
+3. Optionally run `make mcp-register` (no sudo) for Claude Code and Codex.
+4. Plug in the phone and accept **Allow USB debugging** again: each Mac has its own adb key in `~/.android`, so the phone asks once per Mac.
 
 ## Mirror and control the phone from the Mac
 
