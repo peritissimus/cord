@@ -1,5 +1,67 @@
 import Foundation
 import Observation
+import UserNotifications
+
+/// The phone's radio and power state (daemon: PhoneInfo).
+struct PhoneInfo: Decodable, Equatable {
+    var carrier: String?
+    var tech: String?
+    var bands: [String]?
+    var level: Int
+    var lteRsrp: Int?
+    var nrRsrp: Int?
+    var lteSinr: Int?
+    var nrSinr: Int?
+    var dataOn: Bool
+    var roaming: Bool
+    var battery: Int
+    var charging: String?
+    var tempC: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case carrier = "operator", tech, bands, level, roaming, battery, charging
+        case lteRsrp = "lte_rsrp", nrRsrp = "nr_rsrp", lteSinr = "lte_sinr", nrSinr = "nr_sinr"
+        case dataOn = "data_on", tempC = "temp_c"
+    }
+}
+
+/// Data used in the current billing cycle (daemon: Usage).
+struct Usage: Decodable, Equatable {
+    var period: String
+    var resetDay: Int
+    var capBytes: Int64
+    var usedBytes: Int64
+    var cycleEnd: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case period
+        case resetDay = "reset_day", capBytes = "cap_bytes", usedBytes = "used_bytes", cycleEnd = "cycle_end"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        period = try c.decode(String.self, forKey: .period)
+        resetDay = try c.decode(Int.self, forKey: .resetDay)
+        capBytes = try c.decode(Int64.self, forKey: .capBytes)
+        usedBytes = try c.decode(Int64.self, forKey: .usedBytes)
+        cycleEnd = try c.decodeIfPresent(String.self, forKey: .cycleEnd).flatMap(GoDate.parse)
+    }
+}
+
+struct Warning: Decodable, Equatable, Identifiable {
+    var code: String
+    var message: String
+    var id: String { code }
+}
+
+enum GoDate {
+    /// Go encodes RFC 3339 with nanoseconds, e.g. 2026-12-03T00:43:36.435349+05:30
+    static func parse(_ s: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+    }
+}
 
 /// Mirrors the daemon's /status payload.
 struct TetherStatus: Decodable, Equatable {
@@ -16,9 +78,13 @@ struct TetherStatus: Decodable, Equatable {
     var upRate: Int64
     var downRate: Int64
     var connections: Int
+    var ipv6 = false
+    var phone: PhoneInfo?
+    var usage: Usage?
+    var warnings: [Warning] = []
 
     enum CodingKeys: String, CodingKey {
-        case state, message, device, since, connections
+        case state, message, device, since, connections, ipv6, phone, usage, warnings
         case upTotal = "up_total", downTotal = "down_total", upRate = "up_rate", downRate = "down_rate"
     }
 
@@ -32,12 +98,12 @@ struct TetherStatus: Decodable, Equatable {
         upRate = try c.decode(Int64.self, forKey: .upRate)
         downRate = try c.decode(Int64.self, forKey: .downRate)
         connections = try c.decode(Int.self, forKey: .connections)
-        if let s = try c.decodeIfPresent(String.self, forKey: .since) {
-            // Go encodes RFC 3339 with nanoseconds, e.g. 2026-12-03T00:43:36.435349+05:30
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            since = f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
-        }
+        since = try c.decodeIfPresent(String.self, forKey: .since).flatMap(GoDate.parse)
+        ipv6 = try c.decodeIfPresent(Bool.self, forKey: .ipv6) ?? false
+        // Decode the newer fields leniently, so an older daemon still works.
+        phone = try? c.decodeIfPresent(PhoneInfo.self, forKey: .phone)
+        usage = try? c.decodeIfPresent(Usage.self, forKey: .usage)
+        warnings = (try? c.decodeIfPresent([Warning].self, forKey: .warnings)) ?? []
     }
 
     init(state: State, message: String) {
@@ -88,6 +154,7 @@ final class TetherModel {
             let (data, _) = try await session.data(from: base.appending(path: "status"))
             let s = try JSONDecoder().decode(TetherStatus.self, from: data)
             daemonReachable = true
+            notifyNewWarnings(s.warnings)
             status = s
         } catch {
             daemonReachable = false
@@ -105,6 +172,48 @@ final class TetherModel {
             up: connected ? Double(status.upRate) : 0))
         if history.count > Self.historyLength {
             history.removeFirst(history.count - Self.historyLength)
+        }
+    }
+
+    // MARK: Data plan
+
+    /// Sets the billing period, reset day and cap (0 = none); optionally zeroes the counter.
+    func setPlan(period: String, resetDay: Int, capBytes: Int64, reset: Bool = false) {
+        var req = URLRequest(url: base.appending(path: "usage"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "period": period, "reset_day": resetDay, "cap_bytes": capBytes, "reset": reset,
+        ])
+        Task {
+            _ = try? await session.data(for: req)
+            await refresh()
+        }
+    }
+
+    // MARK: Notifications
+
+    /// Codes worth interrupting for; the rest only show in the panel.
+    private static let notifyCodes: Set<String> = ["no_data", "roaming", "too_hot", "cap_near", "cap_reached"]
+    private var shownWarnings: Set<String> = []
+    private var askedForNotifications = false
+
+    /// Posts a notification when a warning first appears (again after it clears).
+    private func notifyNewWarnings(_ warnings: [Warning]) {
+        let current = Set(warnings.map(\.code))
+        let fresh = warnings.filter { Self.notifyCodes.contains($0.code) && !shownWarnings.contains($0.code) }
+        shownWarnings = current
+        guard !fresh.isEmpty, Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        if !askedForNotifications {
+            askedForNotifications = true
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+        for w in fresh {
+            let content = UNMutableNotificationContent()
+            content.title = "Cord"
+            content.body = w.message
+            center.add(UNNotificationRequest(identifier: "cord.\(w.code)", content: content, trigger: nil))
         }
     }
 

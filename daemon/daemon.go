@@ -28,16 +28,19 @@ var macConfig []byte
 
 // Status is what the daemon reports on /status (and what the menu bar shows).
 type Status struct {
-	State       string    `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, paused, error
-	Message     string    `json:"message"`
-	Device      string    `json:"device,omitempty"`
-	Since       time.Time `json:"since"`
-	UpTotal     int64     `json:"up_total"`
-	DownTotal   int64     `json:"down_total"`
-	UpRate      int64     `json:"up_rate"`   // bytes/s
-	DownRate    int64     `json:"down_rate"` // bytes/s
-	Connections int       `json:"connections"`
-	IPv6        bool      `json:"ipv6"` // phone has IPv6 and it is routed through Cord
+	State       string     `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, paused, error
+	Message     string     `json:"message"`
+	Device      string     `json:"device,omitempty"`
+	Since       time.Time  `json:"since"`
+	UpTotal     int64      `json:"up_total"`
+	DownTotal   int64      `json:"down_total"`
+	UpRate      int64      `json:"up_rate"`   // bytes/s
+	DownRate    int64      `json:"down_rate"` // bytes/s
+	Connections int        `json:"connections"`
+	IPv6        bool       `json:"ipv6"` // phone has IPv6 and it is routed through Cord
+	Phone       *PhoneInfo `json:"phone,omitempty"`
+	Usage       *Usage     `json:"usage,omitempty"`
+	Warnings    []Warning  `json:"warnings,omitempty"`
 }
 
 type session struct {
@@ -70,6 +73,13 @@ type daemon struct {
 	healthFail int
 	lastStats  time.Time
 	kick       chan struct{}
+
+	usage      Usage // guarded by mu
+	usageDirty bool
+	usageSaved time.Time
+	lastPoll   time.Time
+	polling    bool
+	fullSince  *time.Time
 }
 
 func runDaemon(args []string) error {
@@ -93,6 +103,7 @@ func runDaemon(args []string) error {
 		singBox: filepath.Join(*lib, "sing-box"),
 		phoneSB: filepath.Join(*lib, "sing-box-android"),
 		kick:    make(chan struct{}, 1),
+		usage:   loadUsage(time.Now()),
 	}
 	d.set("waiting", "Waiting for phone", "")
 
@@ -112,6 +123,7 @@ func runDaemon(args []string) error {
 		select {
 		case <-ctx.Done():
 			d.teardown(context.Background())
+			d.saveUsage(true)
 			log.Print("stopped")
 			return nil
 		case <-tick.C:
@@ -131,6 +143,8 @@ func (d *daemon) set(state, msg, dev string) {
 	if state != "connected" {
 		d.st.UpRate, d.st.DownRate, d.st.Connections = 0, 0, 0
 		d.st.IPv6 = false
+		d.st.Phone = nil
+		d.fullSince = nil
 	}
 }
 
@@ -211,6 +225,11 @@ func (d *daemon) step(ctx context.Context) {
 			}
 		}
 		d.updateStats()
+		d.saveUsage(false)
+		if time.Since(d.lastPoll) >= phonePollEvery {
+			d.lastPoll = time.Now()
+			d.pollPhoneAsync(s.serial)
+		}
 		return
 	}
 
@@ -315,6 +334,56 @@ func (d *daemon) start(ctx context.Context, dev device) error {
 	return nil
 }
 
+const phonePollEvery = 10 * time.Second
+
+// pollPhoneAsync refreshes radio and battery state without holding up the
+// supervisor loop (dumpsys takes about half a second).
+func (d *daemon) pollPhoneAsync(serial string) {
+	d.mu.Lock()
+	if d.polling {
+		d.mu.Unlock()
+		return
+	}
+	d.polling = true
+	d.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		p, err := pollPhone(ctx, d.adb, serial)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.polling = false
+		if err != nil || d.st.State != "connected" {
+			return
+		}
+		if p.Battery >= 100 && p.Charging != "discharging" {
+			if d.fullSince == nil {
+				t := p.Updated
+				d.fullSince = &t
+			}
+		} else {
+			d.fullSince = nil
+		}
+		p.FullSince = d.fullSince
+		d.st.Phone = p
+	}()
+}
+
+// saveUsage writes the usage counter at most every 30 s, or now if forced.
+func (d *daemon) saveUsage(force bool) {
+	d.mu.Lock()
+	if !d.usageDirty || (!force && time.Since(d.usageSaved) < 30*time.Second) {
+		d.mu.Unlock()
+		return
+	}
+	u := d.usage
+	d.usageDirty, d.usageSaved = false, time.Now()
+	d.mu.Unlock()
+	if err := u.save(); err != nil {
+		log.Printf("save usage: %v", err)
+	}
+}
+
 // phoneHasIPv6 pings a public IPv6 address from the phone. An address alone
 // isn't enough: some carriers hand one out without routing it.
 func (d *daemon) phoneHasIPv6(ctx context.Context, serial string) bool {
@@ -329,6 +398,7 @@ func (d *daemon) teardown(ctx context.Context) {
 		return
 	}
 	d.sess = nil
+	d.saveUsage(true)
 	unpublishService()
 	if s.macCmd != nil && s.macCmd.Process != nil {
 		_ = s.macCmd.Process.Signal(syscall.SIGTERM)
@@ -383,6 +453,16 @@ func (d *daemon) updateStats() {
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// Count new bytes into the billing cycle. sing-box's totals start at zero
+	// with each session (start resets ours too), so a drop means a restart.
+	used := (v.Up - d.st.UpTotal) + (v.Down - d.st.DownTotal)
+	if v.Up < d.st.UpTotal || v.Down < d.st.DownTotal {
+		used = v.Up + v.Down
+	}
+	if used > 0 {
+		d.usage.add(used, now)
+		d.usageDirty = true
+	}
 	if !d.lastStats.IsZero() {
 		dt := now.Sub(d.lastStats).Seconds()
 		if dt > 0 && v.Up >= d.st.UpTotal && v.Down >= d.st.DownTotal {
@@ -397,11 +477,43 @@ func (d *daemon) updateStats() {
 func (d *daemon) serveAPI() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
 		d.mu.Lock()
+		d.usage.roll(now)
+		u := d.usage
 		st := d.st
 		d.mu.Unlock()
+		st.Usage = &u
+		st.Warnings = warnings(st.Phone, &u, now)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
+	})
+	mux.HandleFunc("GET /usage", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		d.usage.roll(time.Now())
+		u := d.usage
+		d.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(u)
+	})
+	mux.HandleFunc("POST /usage", func(w http.ResponseWriter, r *http.Request) {
+		var p UsagePlan
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		d.mu.Lock()
+		err := d.usage.apply(p, time.Now())
+		u := d.usage
+		d.usageDirty = true
+		d.mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		d.saveUsage(true)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(u)
 	})
 	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()

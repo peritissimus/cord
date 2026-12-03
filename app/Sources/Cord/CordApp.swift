@@ -160,6 +160,35 @@ enum Format {
         }
     }
 
+    /// "-84 dBm LTE · -80 dBm 5G"
+    static func signal(_ p: PhoneInfo) -> String? {
+        var parts: [String] = []
+        if let r = p.lteRsrp, r != 0 { parts.append("\(r) dBm LTE") }
+        if let r = p.nrRsrp, r != 0 { parts.append("\(r) dBm 5G") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "100% · full · 39°C"
+    static func power(_ p: PhoneInfo) -> String {
+        var parts = ["\(p.battery)%"]
+        if let c = p.charging { parts.append(c) }
+        if let t = p.tempC, t > 0 { parts.append(String(format: "%.0f°C", t)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "50" or "1.5" for a byte count in GB, for editing.
+    static func gb(_ n: Int64) -> String {
+        let v = Double(n) / 1_000_000_000
+        return v == v.rounded() ? String(format: "%.0f", v) : String(format: "%.1f", v)
+    }
+
+    /// "resets tomorrow" / "resets 1 Jan"
+    static func resets(_ u: Usage) -> String {
+        guard let end = u.cycleEnd else { return "" }
+        if u.period == "daily" { return "resets at midnight" }
+        return "resets " + end.formatted(.dateTime.day().month(.abbreviated))
+    }
+
     /// "4m 12s", "2h 05m"
     static func uptime(since: Date) -> String {
         let s = max(0, Int(Date.now.timeIntervalSince(since)))

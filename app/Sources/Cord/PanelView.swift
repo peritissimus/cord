@@ -8,6 +8,7 @@ struct PanelView: View {
     let model: TetherModel
     let mirror: PhoneMirror
     @Environment(\.openURL) private var openURL
+    @State private var editingPlan = false
 
     private var status: TetherStatus { model.status }
     private var connected: Bool { status.state == .connected }
@@ -24,8 +25,18 @@ struct PanelView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 10)
             Hairline()
+            if !status.warnings.isEmpty {
+                warningList.padding(.horizontal, 14).padding(.vertical, 10)
+                Hairline()
+            }
             if connected {
                 throughput.padding(14)
+                Hairline()
+                if let phone = status.phone {
+                    radio(phone).padding(.horizontal, 14).padding(.vertical, 10)
+                    Hairline()
+                }
+                plan.padding(.horizontal, 14).padding(.vertical, 10)
                 Hairline()
                 details.padding(.horizontal, 14).padding(.vertical, 10)
             } else {
@@ -136,8 +147,93 @@ struct PanelView: View {
             Row(key: "RX", value: Format.bytes(status.downTotal))
             Row(key: "TX", value: Format.bytes(status.upTotal))
             Row(key: "CONNS", value: "\(status.connections)")
+            Row(key: "IP", value: status.ipv6 ? "v4 + v6" : "v4")
             Row(key: "ROUTE", value: "utun99 → adb:1080")
         }
+    }
+
+    // MARK: Warnings
+
+    private var warningList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(status.warnings) { w in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Circle()
+                        .fill(Self.severe.contains(w.code) ? Color.red : Color.orange)
+                        .frame(width: 6, height: 6)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                    Text(w.message)
+                        .font(.system(size: 11))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static let severe: Set<String> = ["no_data", "too_hot", "cap_reached"]
+
+    // MARK: Radio
+
+    private func radio(_ p: PhoneInfo) -> some View {
+        VStack(spacing: 5) {
+            HStack(alignment: .center, spacing: 8) {
+                SignalBars(level: p.level)
+                Text([p.tech, p.carrier].compactMap { $0 }.joined(separator: " · ").uppercased())
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                Spacer()
+                if let bands = p.bands, !bands.isEmpty {
+                    Text(bands.joined(separator: "+"))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let signal = Format.signal(p) {
+                Row(key: "SIGNAL", value: signal)
+            }
+            Row(key: "PHONE", value: Format.power(p))
+        }
+    }
+
+    // MARK: Data plan
+
+    @ViewBuilder
+    private var plan: some View {
+        if editingPlan, let u = status.usage {
+            PlanEditor(usage: u, onSave: { period, day, cap, reset in
+                model.setPlan(period: period, resetDay: day, capBytes: cap, reset: reset)
+                editingPlan = false
+            }, onCancel: { editingPlan = false })
+        } else if let u = status.usage {
+            Button { editingPlan = true } label: { usageSummary(u) }
+                .buttonStyle(.plain)
+                .help("Set your data plan's allowance and reset day")
+        }
+    }
+
+    private func usageSummary(_ u: Usage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(u.period == "daily" ? "TODAY" : "THIS CYCLE")
+                    .tracking(1.2)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Text(u.capBytes > 0
+                     ? "\(Format.bytes(u.usedBytes)) / \(Format.bytes(u.capBytes))"
+                     : Format.bytes(u.usedBytes))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .font(.system(size: 10.5, design: .monospaced))
+            if u.capBytes > 0 {
+                UsageBar(fraction: Double(u.usedBytes) / Double(u.capBytes))
+            }
+            Text(Format.resets(u))
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
     }
 
     // MARK: Not connected
@@ -193,6 +289,8 @@ struct PanelView: View {
             Menu {
                 Button("Connections…") { openURL(model.dashboardURL) }
                     .disabled(!connected)
+                Button("Data Plan…") { editingPlan = true }
+                    .disabled(!connected || status.usage == nil)
                 Button("Logs…") { NSWorkspace.shared.open(URL(fileURLWithPath: "/usr/local/var/cord")) }
                 Divider()
                 Button("Quit") { NSApp.terminate(nil) }
@@ -289,6 +387,108 @@ private struct Row: View {
                 .monospacedDigit()
         }
         .font(.system(size: 10.5, design: .monospaced))
+    }
+}
+
+/// Four rising bars, filled up to Android's 0-4 signal level.
+private struct SignalBars: View {
+    let level: Int
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 1.5) {
+            ForEach(1...4, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 0.8)
+                    .fill(i <= level ? Color.primary : Color.primary.opacity(0.18))
+                    .frame(width: 3, height: 3 + CGFloat(i) * 2.2)
+            }
+        }
+        .frame(height: 12, alignment: .bottom)
+        .accessibilityLabel("Signal \(level) of 4")
+    }
+}
+
+private struct UsageBar: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule()
+                    .fill(fraction >= 1 ? Color.red : fraction >= 0.8 ? Color.orange : Color.primary.opacity(0.7))
+                    .frame(width: g.size.width * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: 3)
+    }
+}
+
+/// Inline editor for the billing period, reset day and allowance.
+private struct PlanEditor: View {
+    let onSave: (String, Int, Int64, Bool) -> Void
+    let onCancel: () -> Void
+    @State private var daily: Bool
+    @State private var resetDay: Int
+    @State private var capGB: String
+    @State private var resetCounter = false
+
+    init(usage: Usage, onSave: @escaping (String, Int, Int64, Bool) -> Void, onCancel: @escaping () -> Void) {
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _daily = State(initialValue: usage.period == "daily")
+        _resetDay = State(initialValue: usage.resetDay)
+        _capGB = State(initialValue: usage.capBytes > 0 ? Format.gb(usage.capBytes) : "")
+    }
+
+    private var capBytes: Int64? {
+        let t = capGB.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        if t.isEmpty { return 0 }
+        guard let v = Double(t), v >= 0 else { return nil }
+        return Int64(v * 1_000_000_000)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Data plan").font(.system(size: 12, weight: .medium))
+            Picker("", selection: $daily) {
+                Text("Monthly").tag(false)
+                Text("Daily").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            HStack {
+                Text("Allowance").foregroundStyle(.secondary)
+                Spacer()
+                TextField("none", text: $capGB)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 70)
+                Text("GB").foregroundStyle(.secondary)
+            }
+            if !daily {
+                Stepper(value: $resetDay, in: 1...28) {
+                    HStack {
+                        Text("Resets on day").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(resetDay)").monospacedDigit()
+                    }
+                }
+            }
+            Toggle("Zero the counter now", isOn: $resetCounter)
+                .toggleStyle(.checkbox)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel)
+                Button("Save") {
+                    if let cap = capBytes { onSave(daily ? "daily" : "monthly", resetDay, cap, resetCounter) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(capBytes == nil)
+            }
+            .controlSize(.small)
+        }
+        .font(.system(size: 11))
     }
 }
 

@@ -22,9 +22,9 @@ Mac apps ─► utun99 (sing-box TUN) ─► SOCKS5 over `adb forward` ─► si
 | Component | Runs as | What it does |
 |---|---|---|
 | `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go. Watches adb for the phone, pushes the proxy, sets up the forward, the TUN and the network service, health-checks them, and tears everything down on unplug or failure. |
-| `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app: status, live speed with a traffic chart, data used, Pause/Resume, Reconnect, Mirror, setup hints. |
+| `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app: status, live speed with a traffic chart, signal and network type, data used against your plan, warnings, Pause/Resume, Reconnect, Mirror, setup hints. |
 | `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server so an AI agent can see and operate the phone over the same adb connection. |
-| Status API | — | `GET http://127.0.0.1:9091/status`, `POST /pause`, `/resume`, `/restart`. |
+| Status API | — | `GET http://127.0.0.1:9091/status` (with `phone`, `usage` and `warnings`), `GET`/`POST /usage`, `POST /pause`, `/resume`, `/restart`. |
 | Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/> (every live connection). |
 
 `cordd` runs `adb` as your user, so your existing `~/.android` keys are used. The binaries are installed root-owned in `/usr/local/lib/cord`, so nothing in your home directory runs as root.
@@ -129,6 +129,36 @@ Then, on that Mac:
 3. On the phone, accept **Allow USB debugging**. Each Mac has its own adb key in `~/.android`, so the phone asks once per Mac.
 4. If Cord doesn't start at login, check **System Settings → General → Login Items & Extensions**. `local.cord.daemon` and Cord must be allowed to run in the background.
 
+## Modem status, data plan and warnings
+
+While connected, `cordd` reads the phone's radio and battery every 10 seconds, the way a 5G hotspot shows them on its screen, and the menu bar panel shows:
+
+- **Network:** signal bars, network type as the phone's status bar shows it (`5G NSA`, `5G SA`, `5G+`, `LTE+`, `LTE`…), carrier, and the bands in use (`B3+n78`: an LTE anchor on band 3 with a 5G carrier on n78). On dual-SIM phones it reads the SIM that carries mobile data.
+- **Signal:** RSRP in dBm for LTE and 5G.
+- **Phone:** battery, charging state and temperature.
+- **Data plan:** data used in the current billing cycle. Click it (or **⋯ → Data Plan…**) to set the period, **monthly** with a reset day or **daily** for plans with a daily allowance, and an allowance in GB. The counter is kept in `/usr/local/var/cord/usage.json` across reconnects and restarts, and counts only traffic through Cord.
+
+It warns in the panel, and with a notification for the urgent ones, when:
+
+| Warning | Why it matters |
+|---|---|
+| Mobile data off or no signal | The cable is fine and Cord shows connected, but nothing will load. |
+| Roaming | Data may cost extra. |
+| Battery above 42 °C (warm) or 46 °C (too hot) | A phone in a case, in the sun or under a laptop throttles its modem and may stop charging. |
+| At 100% on the cable for 3 days | Keeping a battery full wears it out. Turn on the phone's charge limit or optimised charging if it has one (Android offers no way to set it over adb without root). |
+| 80% and 100% of the plan used | Before the carrier cuts speed or charges for more. |
+
+The phone doesn't go into Doze while it's charging, and the cable keeps it charging, so Android's battery saving doesn't stop the proxy.
+
+Set the plan from a script with the API:
+
+```bash
+curl -X POST 127.0.0.1:9091/usage -d '{"period":"daily","reset_day":1,"cap_bytes":2000000000}'
+curl -X POST 127.0.0.1:9091/usage -d '{"period":"monthly","reset_day":15,"cap_bytes":50000000000,"reset":true}'
+```
+
+`reset_day` is 1–28; `cap_bytes` 0 means no allowance; `reset` zeroes the counter.
+
 ## Mirror and control the phone from the Mac
 
 **Mirror** in the menu bar panel opens the phone's screen in a window on the Mac. Click and type in it to use the phone with your mouse and keyboard; click **Stop** or close the window to end it. It runs [scrcpy](https://github.com/Genymobile/scrcpy) against the phone on the USB cable, using the same adb as Cord, and keeps the phone's screen awake while mirrored. The prebuilt installer (`make dist`) bundles scrcpy; for a source install, `make setup` installs it, or:
@@ -226,6 +256,7 @@ The phone holds your accounts, so the server stays narrow:
 - ICMP (`ping`, `traceroute`) isn't carried: sing-box can't send it through the phone's SOCKS proxy, so the Mac rejects it rather than answering it itself. Use `cordd bench` for the phone's real ping.
 - IPv6 uses a private (ULA) address on the Mac, translated on the phone. IPv6-only sites work, but macOS prefers IPv4 for sites that have both.
 - Speed depends on the phone's mobile signal, up to about 280 Mbit/s on a USB 2 phone.
+- The data counter only sees traffic through Cord. The carrier's figure also includes the phone's own use, so set the allowance a little below your plan.
 - Agents can only type ASCII through `adb` (no emoji, ₹ or Indic scripts yet).
 - Screens that block capture (banking apps, PIN entry) are invisible to `screenshot` and `ui_tree`.
 - Tested with a Realme RMX3241 (Android 13) and macOS on Apple Silicon.
