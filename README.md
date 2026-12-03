@@ -47,7 +47,13 @@ The installer is one file, `cord`, of approximately 75 MB. It contains Cord.app,
    sudo ./cord install
    ```
 
-You can also download `cord-macos-arm64.tar.gz` from the [Releases page](https://github.com/peritissimus/cord/releases) with a browser. Each release also has a `.sha256` file to check the download.
+You can also download `cord-macos-arm64.tar.gz` from the [Releases page](https://github.com/peritissimus/cord/releases) with a browser.
+
+To check the download, get the `.sha256` file of the same release into the same folder, then run:
+
+```bash
+shasum -a 256 -c cord-macos-arm64.tar.gz.sha256
+```
 
 > **NOTE:** The binary is not notarised. If you download it with a browser or receive it with AirDrop, macOS adds a quarantine flag and does not run it. Remove the flag before step 3:
 >
@@ -105,9 +111,48 @@ If Cord does not start when you log in, open **System Settings → General → L
 
 | Task | Source install | Installer binary |
 |---|---|---|
-| Update | `git pull`, then `make install` | Download the newer release, then run `sudo ./cord install` |
+| Update | `git pull`, then `make install` | Do steps 2 and 3 of procedure A again |
 | Remove | `make uninstall` | `sudo /usr/local/lib/cord/cordd uninstall` |
 | Show the version | `build/cordd version` | `./cord version` |
+
+## Make a release
+
+GitHub Actions builds each release. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml). It runs on a macOS Apple silicon runner. It runs the Go tests, runs `make dist`, and publishes `cord-macos-arm64.tar.gz` and its `.sha256` file on the Releases page.
+
+1. Make sure that `main` has all the changes for the release, and that the tests pass:
+
+   ```bash
+   cd daemon && go test ./...
+   ```
+
+2. Make an annotated tag. Use the format `vMAJOR.MINOR.PATCH`:
+
+   ```bash
+   git tag -a v0.2.0 -m "Cord v0.2.0"
+   ```
+
+3. Push the tag. The push starts the workflow:
+
+   ```bash
+   git push origin v0.2.0
+   ```
+
+4. Open the **Actions** tab on GitHub and wait until the **Release** run is complete (approximately 10 minutes).
+5. Make sure that the release is on the Releases page with the two files.
+
+The workflow sets the version in the binary from the tag. `cord version` shows it.
+
+A tag with a hyphen, for example `v0.2.0-rc.1`, makes a pre-release. The `releases/latest` download link ignores pre-releases. Thus users get only stable releases.
+
+If a run fails, fix the cause on `main`. Then delete the tag and push it again:
+
+```bash
+git tag -d v0.2.0 && git push origin :refs/tags/v0.2.0
+```
+
+To build without a release, open **Actions → Release → Run workflow**. The run attaches the tarball to the run as an artifact, and does not publish it.
+
+> **NOTE:** Do not use `gh release create` by hand. The workflow makes the release. If a release with the tag exists, the workflow only replaces its files.
 
 ## Daily commands
 
@@ -340,7 +385,7 @@ The goal: a spare phone on a cable does the same work as a 5G modem or a portabl
 | 1. Real network link | `cordd bench`; IPv6 when the phone has it; ping rejected, not answered locally; speed compared with the speed on the phone | Done. The overhead of Cord is in the noise. The mobile signal sets the speed, up to the USB 2 limit (~280 Mbit/s) |
 | 2. Modem status | Network type, carrier, bands, signal, battery and temperature in the menu bar; data used for each billing period (monthly or daily) with an allowance | Done |
 | 3. Always-on safety | Warnings for mobile data off or no signal, roaming, heat, battery at 100% for a long time, and the allowance; notifications for the urgent warnings | Done. Doze needs no work (the phone does not doze while it charges). adb cannot set a charge limit without root, so Cord shows a warning |
-| 4. Installer | `make setup`, `make doctor`, and a self-contained `make dist` binary for Macs without Go, Xcode or Homebrew | Done, but: the binary is not Developer ID signed or notarised (this needs a paid Apple Developer account), and there are no automatic updates. Releases are built by hand with `make dist` |
+| 4. Installer | `make setup`, `make doctor`, and a self-contained `make dist` binary for Macs without Go, Xcode or Homebrew | Done, but: the binary is not Developer ID signed or notarised (this needs a paid Apple Developer account), and there are no automatic updates. GitHub Actions builds a release for each `v*` tag |
 | 5. Extras | Share the connection with other devices, SMS inbox, USSD balance codes, Linux | Dropped (see below) |
 
 Dropped items, and why:

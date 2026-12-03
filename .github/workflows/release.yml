@@ -1,0 +1,84 @@
+# Builds the self-contained installer (make dist) and publishes it as a GitHub release.
+#
+#   git tag -a v0.2.0 -m "Cord v0.2.0" && git push origin v0.2.0
+#
+# A tag with a hyphen (v0.2.0-rc.1) makes a pre-release, so the
+# releases/latest/download link in the README keeps pointing at the last stable one.
+# Run it by hand (Actions → Release → Run workflow) to build without publishing:
+# the tarball is then attached to the run as an artifact.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Apple silicon runner: the binary, Cord.app and the bundled sing-box/scrcpy are arm64.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - name: Build tools
+        run: |
+          brew install librsvg
+          swift --version
+
+      - name: Test
+        working-directory: daemon
+        run: go test ./...
+
+      - name: Build installer
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="$GITHUB_REF_NAME"; else v="dev-${GITHUB_SHA::7}"; fi
+          make dist VERSION="$v"
+          dist/cord version
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cord-macos-arm64
+          path: |
+            dist/cord-macos-arm64.tar.gz
+            dist/cord-macos-arm64.tar.gz.sha256
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          assets="dist/cord-macos-arm64.tar.gz dist/cord-macos-arm64.tar.gz.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $assets --clobber
+            exit 0
+          fi
+          prerelease=
+          case "$TAG" in *-*) prerelease=--prerelease ;; esac
+          cat > notes.md <<EOF
+          ## Install
+
+          Apple silicon Mac (macOS 14 or later) and an arm64 Android phone with USB debugging on.
+
+          \`\`\`bash
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/cord-macos-arm64.tar.gz | tar -xz
+          sudo ./cord install
+          \`\`\`
+
+          The binary is ad-hoc signed and not notarised. If you download it with a browser, run \`xattr -d com.apple.quarantine cord\` first. See the [README](https://github.com/${GITHUB_REPOSITORY}#install) for phone setup.
+          EOF
+          gh release create "$TAG" $assets --title "Cord $TAG" --notes-file notes.md --generate-notes --verify-tag $prerelease
