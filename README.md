@@ -260,3 +260,22 @@ The phone holds your accounts, so the server stays narrow:
 - Agents can only type ASCII through `adb` (no emoji, ₹ or Indic scripts yet).
 - Screens that block capture (banking apps, PIN entry) are invisible to `screenshot` and `ui_tree`.
 - Tested with a Realme RMX3241 (Android 13) and macOS on Apple Silicon.
+
+## Roadmap
+
+The goal is parity with a dedicated 5G modem or portable hotspot, using a spare phone on a cable.
+
+| Phase | What | Status |
+|---|---|---|
+| 1. Real network link | `cordd bench`; IPv6 when the phone has it; ping rejected instead of answered locally; throughput checked against the phone's own speed | Done. Cord's overhead is within the noise: the mobile signal sets the speed, up to the USB 2 ceiling (~280 Mbit/s) |
+| 2. Modem status | Network type, carrier, bands, signal, battery and temperature in the menu bar; data used per billing cycle (monthly or daily) with an allowance | Done |
+| 3. Always-on safety | Warnings for mobile data off or no signal, roaming, heat, battery held at 100%, and the allowance; notifications for the urgent ones | Done. Doze needs no handling (the phone doesn't doze while charging); a charge limit can't be set over adb without root, so Cord warns instead |
+| 4. Installer | `make setup`, `make doctor`, and a self-contained `make dist` binary for Macs without Go, Xcode or Homebrew | Done, except signing: the binary isn't Developer ID signed or notarised (needs a paid Apple Developer account), and there are no automatic updates |
+| 5. Extras | Sharing the connection with other devices, SMS inbox, USSD balance codes, Linux | Dropped (below) |
+
+Dropped, and why:
+
+- **Sharing the connection (Wi-Fi hotspot from the Mac).** macOS Internet Sharing won't share from Cord's tunnel: it only shares from a network service in System Settings, and with an inactive placeholder source it never starts. Pointing its config at `utun99` got the sharing service running but was never proven end to end. Not worth a fragile hack.
+- **USSD balance codes** (`*121#` and similar). Codes and reply formats differ by carrier and change, and replies arrive as a system pop-up that would have to be scraped off the screen. Cord's own data counter covers a phone used only as a modem; dial the code on the phone (or through Mirror) when you want the carrier's figure.
+- **SMS inbox.** The main use, carrier usage alerts, is covered by Cord's allowance warnings, and reading SMS over adb would expose OTPs and personal messages.
+- **Linux.** Cord is macOS-specific (utun, SystemConfiguration, launchd, the menu bar app); a port is a separate project.
