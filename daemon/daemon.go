@@ -37,6 +37,7 @@ type Status struct {
 	UpRate      int64     `json:"up_rate"`   // bytes/s
 	DownRate    int64     `json:"down_rate"` // bytes/s
 	Connections int       `json:"connections"`
+	IPv6        bool      `json:"ipv6"` // phone has IPv6 and it is routed through Cord
 }
 
 type session struct {
@@ -129,6 +130,7 @@ func (d *daemon) set(state, msg, dev string) {
 	d.st.State, d.st.Message, d.st.Device = state, msg, dev
 	if state != "connected" {
 		d.st.UpRate, d.st.DownRate, d.st.Connections = 0, 0, 0
+		d.st.IPv6 = false
 	}
 }
 
@@ -280,9 +282,14 @@ func (d *daemon) start(ctx context.Context, dev device) error {
 		return errors.New("phone proxy did not come up (is mobile data on?)")
 	}
 
-	// Mac-side TUN.
+	// Mac-side TUN, with IPv6 only if the phone can actually reach it.
+	ipv6 := d.phoneHasIPv6(ctx, dev.Serial)
+	conf, err := macConfigFor(ipv6)
+	if err != nil {
+		return err
+	}
 	cfg := filepath.Join(varDir, "mac.json")
-	if err := os.WriteFile(cfg, macConfig, 0o644); err != nil {
+	if err := os.WriteFile(cfg, conf, 0o644); err != nil {
 		return err
 	}
 	macLog, _ := os.Create(filepath.Join(varDir, "mac.log"))
@@ -296,15 +303,23 @@ func (d *daemon) start(ctx context.Context, dev device) error {
 	if err := waitInterface(tunName, 10*time.Second); err != nil {
 		return err
 	}
-	if err := publishService(); err != nil {
+	if err := publishService(ipv6); err != nil {
 		return err
 	}
 	d.healthFail, d.lastHealth = 0, time.Now()
 	d.mu.Lock()
 	d.st.UpTotal, d.st.DownTotal = 0, 0
+	d.st.IPv6 = ipv6
 	d.mu.Unlock()
 	d.lastStats = time.Time{}
 	return nil
+}
+
+// phoneHasIPv6 pings a public IPv6 address from the phone. An address alone
+// isn't enough: some carriers hand one out without routing it.
+func (d *daemon) phoneHasIPv6(ctx context.Context, serial string) bool {
+	out, _ := d.adb.shell(ctx, serial, "ping6 -c 2 -W 2 2606:4700:4700::1111 >/dev/null 2>&1 && echo yes")
+	return out == "yes"
 }
 
 // teardown undoes start in reverse order; safe to call on a partial session.

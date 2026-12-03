@@ -82,19 +82,19 @@ func runBench(args []string) error {
 	} else {
 		row("latency (HTTP)", fmt.Sprintf("%s median, %s min", ms(median(rtts)), ms(rtts[0])))
 	}
-	if r, err := download(tunClient(ifi.Index, 1), int64(*mb)<<20, 1); err != nil {
+	if r, err := download(tunClient(ifi.Index, 1), int64(*mb)*1_000_000, 1); err != nil {
 		fail("download 1 stream", err)
 	} else {
 		row("download 1 stream", mbit(r))
 	}
 	if *streams > 1 {
-		if r, err := download(tunClient(ifi.Index, *streams), int64(*mb)<<20, *streams); err != nil {
+		if r, err := download(tunClient(ifi.Index, *streams), int64(*mb)*1_000_000, *streams); err != nil {
 			fail(fmt.Sprintf("download %d streams", *streams), err)
 		} else {
 			row(fmt.Sprintf("download %d streams", *streams), mbit(r))
 		}
 	}
-	if r, err := upload(client, int64(*mb)<<19); err != nil {
+	if r, err := upload(client, int64(*mb)*500_000); err != nil {
 		fail("upload 1 stream", err)
 	} else {
 		row("upload 1 stream", mbit(r))
@@ -116,16 +116,15 @@ func runBench(args []string) error {
 	phonePing, phoneErr := pingPhone(ctx, a, serial)
 	switch {
 	case macErr != nil:
-		fail("ping via tunnel", macErr)
-	case phoneErr != nil:
-		row("ping via tunnel", ms(macPing))
-		fail("ping on phone", phoneErr)
+		row("ping via tunnel", "no replies (Cord doesn't carry ping; use the phone figure below)")
+	case phoneErr == nil && macPing < phonePing/3:
+		row("ping via tunnel", ms(macPing)+"  (answered on the Mac, not real)")
 	default:
-		verdict := ""
-		if macPing < phonePing/3 {
-			verdict = "  (answered on the Mac, not real)"
-		}
-		row("ping via tunnel", ms(macPing)+verdict)
+		row("ping via tunnel", ms(macPing))
+	}
+	if phoneErr != nil {
+		fail("ping on phone", phoneErr)
+	} else {
 		row("ping on phone", ms(phonePing))
 	}
 	return nil
@@ -321,6 +320,9 @@ func download(c *http.Client, per int64, streams int) (float64, error) {
 			if err == nil {
 				n, err = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
+				if err == nil && resp.StatusCode != http.StatusOK {
+					err = fmt.Errorf("HTTP %d (speed test server rate limit?)", resp.StatusCode)
+				}
 			}
 			mu.Lock()
 			total += n

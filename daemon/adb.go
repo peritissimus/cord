@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,11 +24,7 @@ type ADB struct {
 }
 
 func newADB(username string) (*ADB, error) {
-	path := "/opt/homebrew/bin/adb"
-	if p, err := exec.LookPath("adb"); err == nil {
-		path = p
-	}
-	a := &ADB{path: path}
+	a := &ADB{path: findADB()}
 	home := os.Getenv("HOME")
 	if username != "" {
 		u, err := user.Lookup(username)
@@ -122,4 +119,20 @@ func rndisPhonePresent(ctx context.Context) bool {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-c", "IOUSBHostInterface", "-w0").Output()
 	return err == nil && strings.Contains(string(out), "RNDIS Communications Control")
+}
+
+// findADB prefers an adb the user already has (Homebrew or PATH), so Cord
+// and the user's own adb commands share one adb server version; otherwise it
+// falls back to the adb bundled with scrcpy by the prebuilt installer.
+// Cord.app's Mirror (PhoneMirror.swift) searches in the same order.
+func findADB() string {
+	if p, err := exec.LookPath("adb"); err == nil {
+		return p
+	}
+	for _, p := range []string{"/opt/homebrew/bin/adb", "/usr/local/bin/adb", filepath.Join(libDir, "scrcpy", "adb")} {
+		if st, err := os.Stat(p); err == nil && st.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return "/opt/homebrew/bin/adb" // not installed; the error will name this path
 }

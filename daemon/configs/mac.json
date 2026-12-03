@@ -1,14 +1,25 @@
 {
-  "log": { "level": "warn" },
+  "log": {
+    "level": "warn"
+  },
   "dns": {
-    "servers": [ { "type": "tcp", "tag": "remote", "server": "1.1.1.1", "detour": "phone" } ]
+    "servers": [
+      {
+        "type": "tcp",
+        "tag": "remote",
+        "server": "1.1.1.1",
+        "detour": "phone"
+      }
+    ]
   },
   "inbounds": [
     {
       "type": "tun",
       "tag": "tun-in",
       "interface_name": "utun99",
-      "address": ["172.19.0.1/30"],
+      "address": [
+        "172.19.0.1/30"
+      ],
       "mtu": 1500,
       "auto_route": true,
       "strict_route": false,
@@ -16,14 +27,36 @@
     }
   ],
   "outbounds": [
-    { "type": "socks", "tag": "phone", "server": "127.0.0.1", "server_port": 1080, "version": "5", "udp_over_tcp": true },
-    { "type": "direct", "tag": "direct" }
+    {
+      "type": "socks",
+      "tag": "phone",
+      "server": "127.0.0.1",
+      "server_port": 1080,
+      "version": "5",
+      "udp_over_tcp": true
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
   ],
   "route": {
     "rules": [
-      { "action": "sniff" },
-      { "protocol": "dns", "action": "hijack-dns" },
-      { "ip_is_private": true, "outbound": "direct" }
+      {
+        "action": "sniff"
+      },
+      {
+        "network": "icmp",
+        "action": "reject"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
     ],
     "final": "phone",
     "auto_detect_interface": true,

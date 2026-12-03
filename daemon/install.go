@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -48,9 +51,11 @@ func install() error {
 	repo := filepath.Dir(filepath.Dir(exe))
 	gui := "gui/" + u.Uid
 
-	appSrc := filepath.Join(repo, "build", appName)
-	if _, err := os.Stat(appSrc); err != nil {
-		return fmt.Errorf("%s not built (run make): %w", appSrc, err)
+	if payload == nil {
+		appSrc := filepath.Join(repo, "build", appName)
+		if _, err := os.Stat(appSrc); err != nil {
+			return fmt.Errorf("%s not built (run make): %w", appSrc, err)
+		}
 	}
 
 	removeLegacy(u)
@@ -61,28 +66,25 @@ func install() error {
 	waitGone("system/" + label)
 	waitGone(gui + "/" + appLabel)
 
-	// Daemon + sing-box binaries, root-owned.
+	// Daemon + sing-box binaries root-owned in libDir; Cord.app in /Applications.
 	if err := os.MkdirAll(libDir, 0o755); err != nil {
 		return err
 	}
-	for from, to := range map[string]string{
-		exe: "cordd",
-		filepath.Join(repo, "vendor/sing-box-darwin"):  "sing-box",
-		filepath.Join(repo, "vendor/sing-box-android"): "sing-box-android",
-	} {
-		if err := copyFile(from, filepath.Join(libDir, to), 0o755); err != nil {
-			return err
-		}
+	if err := copyFile(exe, filepath.Join(libDir, "cordd"), 0o755); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(varDir, 0o755); err != nil {
 		return err
 	}
-
-	// Cord.app into /Applications, owned by the user like any other app.
 	appDst := filepath.Join("/Applications", appName)
 	_ = os.RemoveAll(appDst)
-	if out, err := exec.Command("/usr/bin/ditto", appSrc, appDst).CombinedOutput(); err != nil {
-		return fmt.Errorf("copy app: %v: %s", err, out)
+	if payload != nil {
+		err = installPayload(appDst)
+	} else {
+		err = installFromRepo(repo, appDst)
+	}
+	if err != nil {
+		return err
 	}
 	_ = exec.Command("/usr/sbin/chown", "-R", u.Uid+":"+u.Gid, appDst).Run()
 
@@ -129,7 +131,8 @@ func install() error {
 	// Bootstrapping from root doesn't fire RunAtLoad in the GUI domain; start it now.
 	_ = exec.Command("launchctl", "kickstart", gui+"/"+appLabel).Run()
 
-	fmt.Println("Cord installed. Plug in the phone (USB debugging on, USB mode: File transfer).")
+	fmt.Println("Cord", version, "installed. Plug in the phone (USB debugging on, USB mode: File transfer).")
+	fmt.Println("If macOS asks to allow the phone (\"Allow accessory to connect?\"), click Allow.")
 	fmt.Println("Logs:", varDir)
 	fmt.Println("Phone control for AI agents: run `cordd mcp-register` (without sudo) to add it to Claude Code and Codex.")
 	return nil
@@ -199,12 +202,18 @@ func copyFile(from, to string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
+	return writeFile(to, in, mode)
+}
+
+// writeFile writes r to a root-owned file, replacing any old one atomically
+// (a running binary is never overwritten in place).
+func writeFile(to string, r io.Reader, mode os.FileMode) error {
 	tmp := to + ".new"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.Copy(out, r); err != nil {
 		out.Close()
 		return err
 	}
@@ -212,5 +221,101 @@ func copyFile(from, to string, mode os.FileMode) error {
 		return err
 	}
 	_ = os.Chown(tmp, 0, 0)
+	_ = os.Chmod(tmp, mode)
 	return os.Rename(tmp, to)
+}
+
+// installFromRepo installs from a source build: <repo>/vendor and <repo>/build.
+func installFromRepo(repo, appDst string) error {
+	for from, to := range map[string]string{
+		filepath.Join(repo, "vendor/sing-box-darwin"):  "sing-box",
+		filepath.Join(repo, "vendor/sing-box-android"): "sing-box-android",
+	} {
+		if err := copyFile(from, filepath.Join(libDir, to), 0o755); err != nil {
+			return err
+		}
+	}
+	if out, err := exec.Command("/usr/bin/ditto", filepath.Join(repo, "build", appName), appDst).CombinedOutput(); err != nil {
+		return fmt.Errorf("copy app: %v: %s", err, out)
+	}
+	return nil
+}
+
+// installPayload installs from the files embedded by `make dist`:
+//
+//	sing-box.gz, sing-box-android.gz  -> libDir
+//	scrcpy.tar.gz (official release)  -> libDir/scrcpy (scrcpy, scrcpy-server, adb)
+//	Cord.app.zip (ditto archive)      -> /Applications
+func installPayload(appDst string) error {
+	for from, to := range map[string]string{"sing-box.gz": "sing-box", "sing-box-android.gz": "sing-box-android"} {
+		if err := withGzip(from, func(r io.Reader) error {
+			return writeFile(filepath.Join(libDir, to), r, 0o755)
+		}); err != nil {
+			return fmt.Errorf("%s: %w", from, err)
+		}
+	}
+
+	dir := filepath.Join(libDir, "scrcpy")
+	_ = os.RemoveAll(dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := withGzip("scrcpy.tar.gz", func(r io.Reader) error {
+		tr := tar.NewReader(r)
+		for {
+			h, err := tr.Next()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			// Drop the top-level "scrcpy-macos-aarch64-vX/" directory.
+			_, rest, ok := strings.Cut(h.Name, "/")
+			if h.Typeflag != tar.TypeReg || !ok || rest == "" || strings.Contains(rest, "/") || rest == ".." {
+				continue
+			}
+			if err := writeFile(filepath.Join(dir, rest), tr, os.FileMode(h.Mode)&0o755); err != nil {
+				return err
+			}
+		}
+	}); err != nil {
+		return fmt.Errorf("scrcpy: %w", err)
+	}
+
+	zip, err := os.CreateTemp("", "cord-app-*.zip")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(zip.Name())
+	src, err := payload.Open("Cord.app.zip")
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(zip, src)
+	src.Close()
+	if cerr := zip.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if out, err := exec.Command("/usr/bin/ditto", "-x", "-k", zip.Name(), filepath.Dir(appDst)).CombinedOutput(); err != nil {
+		return fmt.Errorf("unpack app: %v: %s", err, out)
+	}
+	return nil
+}
+
+func withGzip(name string, fn func(io.Reader) error) error {
+	f, err := payload.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	return fn(zr)
 }

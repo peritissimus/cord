@@ -13,6 +13,7 @@
 //	mcp-register  add cord to Claude Code and/or Codex (-claude, -codex, -remove)
 //	install    install daemon, Cord.app and launchd jobs (run with sudo)
 //	uninstall  remove them (run with sudo)
+//	version    print the version
 package main
 
 import (
@@ -33,6 +34,8 @@ const (
 	socksPort  = 1080
 	tunName    = "utun99"
 	tunAddr    = "172.19.0.1"
+	tunAddr6   = "fdfe:dcba:9876::1" // ULA; added only when the phone has IPv6
+	tunPrefix6 = 126
 	dnsAddr    = "172.19.0.2" // any address routed into the TUN; sing-box hijacks DNS
 	serviceID  = "cord"       // SystemConfiguration dynamic-store service id
 	phoneDir   = "/data/local/tmp"
@@ -58,6 +61,8 @@ func main() {
 		err = install()
 	case "uninstall":
 		err = uninstall()
+	case "version", "-v", "--version":
+		fmt.Println("cordd", version)
 	default:
 		usage()
 	}
@@ -68,6 +73,6 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cordd daemon|status|bench|mcp|mcp-register|install|uninstall")
+	fmt.Fprintln(os.Stderr, "usage: cordd daemon|status|bench|mcp|mcp-register|install|uninstall|version")
 	os.Exit(2)
 }
