@@ -131,7 +131,7 @@ struct CordGlyph: View {
             switch state {
             case .connected, .starting:
                 ctx.fill(dot, with: .color(.black))
-            case .standby, .paused, .waiting:
+            case .standby, .paused, .capped, .waiting:
                 ctx.stroke(dot, with: .color(.black.opacity(0.4)), style: StrokeStyle(lineWidth: 1.2 * s))
             case .unauthorized, .tetheringMode, .error:
                 ctx.stroke(dot, with: .color(.black), style: StrokeStyle(lineWidth: 1.2 * s))

@@ -19,6 +19,11 @@ type Usage struct {
 	UsedBytes  int64     `json:"used_bytes"`
 	CycleStart time.Time `json:"cycle_start"`
 	CycleEnd   time.Time `json:"cycle_end"`
+	// CutOff stops the phone's data when the cap is reached, as a modem's
+	// data limit does. OverrideUntil lets it run past the cap until then;
+	// a new cycle clears it.
+	CutOff        bool       `json:"cut_off"`
+	OverrideUntil *time.Time `json:"override_until,omitempty"`
 }
 
 // UsagePlan is what the user sets (POST /usage).
@@ -26,7 +31,15 @@ type UsagePlan struct {
 	Period   string `json:"period"`
 	ResetDay int    `json:"reset_day"`
 	CapBytes int64  `json:"cap_bytes"`
-	Reset    bool   `json:"reset,omitempty"` // zero the counter now
+	Reset    bool   `json:"reset,omitempty"`   // zero the counter now
+	CutOff   *bool  `json:"cut_off,omitempty"` // nil keeps the current setting
+}
+
+// UsageOverride lets traffic past the cap (POST /usage/override).
+type UsageOverride struct {
+	Hours        float64 `json:"hours,omitempty"`          // run for this long
+	RestOfPeriod bool    `json:"rest_of_period,omitempty"` // run until the cycle resets
+	Cancel       bool    `json:"cancel,omitempty"`         // stop again now
 }
 
 var usageFile = filepath.Join(varDir, "usage.json")
@@ -75,6 +88,41 @@ func (u *Usage) roll(now time.Time) {
 	}
 	u.CycleStart, u.CycleEnd = cycle(u.Period, u.ResetDay, now)
 	u.UsedBytes = 0
+	u.OverrideUntil = nil
+}
+
+// capped reports whether the cut-off holds the phone's data off now.
+func (u *Usage) capped(now time.Time) bool {
+	if !u.CutOff || u.CapBytes <= 0 || u.UsedBytes < u.CapBytes {
+		return false
+	}
+	return u.OverrideUntil == nil || !now.Before(*u.OverrideUntil)
+}
+
+// overriding reports whether the user let traffic run past a reached cap.
+func (u *Usage) overriding(now time.Time) bool {
+	return u.CutOff && u.CapBytes > 0 && u.UsedBytes >= u.CapBytes &&
+		u.OverrideUntil != nil && now.Before(*u.OverrideUntil)
+}
+
+func (u *Usage) override(o UsageOverride, now time.Time) error {
+	u.roll(now)
+	switch {
+	case o.Cancel:
+		u.OverrideUntil = nil
+	case o.RestOfPeriod:
+		t := u.CycleEnd
+		u.OverrideUntil = &t
+	case o.Hours > 0:
+		t := now.Add(time.Duration(o.Hours * float64(time.Hour)))
+		if t.After(u.CycleEnd) {
+			t = u.CycleEnd
+		}
+		u.OverrideUntil = &t
+	default:
+		return errors.New("give hours, rest_of_period or cancel")
+	}
+	return nil
 }
 
 func (u *Usage) apply(p UsagePlan, now time.Time) error {
@@ -94,6 +142,9 @@ func (u *Usage) apply(p UsagePlan, now time.Time) error {
 	}
 	changed := p.Period != u.Period || p.ResetDay != u.ResetDay
 	u.Period, u.ResetDay, u.CapBytes = p.Period, p.ResetDay, p.CapBytes
+	if p.CutOff != nil {
+		u.CutOff = *p.CutOff
+	}
 	if changed {
 		// Keep what was used; only the window moves.
 		u.CycleStart, u.CycleEnd = cycle(u.Period, u.ResetDay, now)

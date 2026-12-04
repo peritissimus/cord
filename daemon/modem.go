@@ -223,7 +223,14 @@ func warnings(p *PhoneInfo, u *Usage, now time.Time) []Warning {
 		pct := float64(u.UsedBytes) / float64(u.CapBytes) * 100
 		switch {
 		case pct >= 100:
-			w = append(w, Warning{"cap_reached", fmt.Sprintf("Data plan used up (%s of %s)", humanBytes(u.UsedBytes), humanBytes(u.CapBytes))})
+			msg := fmt.Sprintf("Data plan used up (%s of %s)", humanBytes(u.UsedBytes), humanBytes(u.CapBytes))
+			switch {
+			case u.capped(now):
+				msg += ": phone data is off until the plan resets " + u.CycleEnd.Format("2 Jan 15:04")
+			case u.overriding(now):
+				msg += ": running past it until " + u.OverrideUntil.Format("2 Jan 15:04")
+			}
+			w = append(w, Warning{"cap_reached", msg})
 		case pct >= 80:
 			w = append(w, Warning{"cap_near", fmt.Sprintf("%.0f%% of the data plan used", pct)})
 		}

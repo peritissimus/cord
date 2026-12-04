@@ -28,7 +28,7 @@ var macConfig []byte
 
 // Status is what the daemon reports on /status (and what the menu bar shows).
 type Status struct {
-	State       string      `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, standby, paused, error
+	State       string      `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, standby, paused, capped, error
 	Message     string      `json:"message"`
 	Device      string      `json:"device,omitempty"`
 	Since       time.Time   `json:"since"`
@@ -217,6 +217,13 @@ func (d *daemon) step(ctx context.Context) {
 			d.teardown(ctx)
 		}
 		d.set("paused", "Paused, using normal networking", "")
+		return
+	}
+	if end, capped := d.checkCap(time.Now()); capped {
+		if d.sess != nil {
+			d.teardown(ctx)
+		}
+		d.set("capped", "Data plan used up; phone data is off until "+end.Format("2 Jan 15:04"), "")
 		return
 	}
 
@@ -438,6 +445,20 @@ func (d *daemon) pollPhoneAsync(serial string) {
 	}()
 }
 
+// checkCap starts a new billing cycle when due and reports whether the
+// cut-off holds the phone's data off, and until when.
+func (d *daemon) checkCap(now time.Time) (time.Time, bool) {
+	d.mu.Lock()
+	start := d.usage.CycleStart
+	d.usage.roll(now)
+	if !d.usage.CycleStart.Equal(start) {
+		d.usageDirty = true
+	}
+	end, capped := d.usage.CycleEnd, d.usage.capped(now)
+	d.mu.Unlock()
+	return end, capped
+}
+
 // saveUsage writes the usage counter at most every 30 s, or now if forced.
 func (d *daemon) saveUsage(force bool) {
 	d.mu.Lock()
@@ -590,6 +611,27 @@ func (d *daemon) serveAPI() {
 			return
 		}
 		d.saveUsage(true)
+		d.poke()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(u)
+	})
+	mux.HandleFunc("POST /usage/override", func(w http.ResponseWriter, r *http.Request) {
+		var o UsageOverride
+		if err := json.NewDecoder(r.Body).Decode(&o); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		d.mu.Lock()
+		err := d.usage.override(o, time.Now())
+		u := d.usage
+		d.usageDirty = true
+		d.mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		d.saveUsage(true)
+		d.poke()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(u)
 	})

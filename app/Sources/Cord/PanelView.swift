@@ -29,7 +29,11 @@ struct PanelView: View {
                 warningList.padding(.horizontal, 14).padding(.vertical, 10)
                 Hairline()
             }
-            if status.state == .standby {
+            if status.state == .capped {
+                guidance.padding(14)
+                Hairline()
+                plan.padding(.horizontal, 14).padding(.vertical, 10)
+            } else if status.state == .standby {
                 guidance.padding(14)
                 Hairline()
                 if let phone = status.phone {
@@ -209,8 +213,8 @@ struct PanelView: View {
     @ViewBuilder
     private var plan: some View {
         if editingPlan, let u = status.usage {
-            PlanEditor(usage: u, onSave: { period, day, cap, reset in
-                model.setPlan(period: period, resetDay: day, capBytes: cap, reset: reset)
+            PlanEditor(usage: u, onSave: { period, day, cap, cutOff, reset in
+                model.setPlan(period: period, resetDay: day, capBytes: cap, cutOff: cutOff, reset: reset)
                 editingPlan = false
             }, onCancel: { editingPlan = false })
         } else if let u = status.usage {
@@ -237,9 +241,17 @@ struct PanelView: View {
             if u.capBytes > 0 {
                 UsageBar(fraction: Double(u.usedBytes) / Double(u.capBytes))
             }
-            Text(Format.resets(u))
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.tertiary)
+            HStack {
+                Text(Format.resets(u) + (u.cutOff && u.capBytes > 0 ? " · stops at limit" : ""))
+                Spacer()
+                if let until = u.overrideUntil, until > .now, u.usedBytes >= u.capBytes {
+                    Button("Stop now") { model.overrideCap(cancel: true) }
+                        .buttonStyle(.link)
+                        .help("Running past the allowance until \(until.formatted(date: .omitted, time: .shortened)); stop the phone's data again")
+                }
+            }
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())
     }
@@ -260,6 +272,18 @@ struct PanelView: View {
                       items: ["phone is in rndis tethering", "switch usb mode to file transfer"])
         case .paused:
             Checklist(title: "Paused", items: ["routing via default network"])
+        case .capped:
+            VStack(alignment: .leading, spacing: 10) {
+                Checklist(title: "Data plan used up",
+                          items: ["phone data off until the plan resets",
+                                  "routing via default network"])
+                HStack(spacing: 8) {
+                    Button("Resume 1 hour") { model.overrideCap(hours: 1) }
+                    Button("Until reset") { model.overrideCap() }
+                        .help("Run past the allowance until the plan resets; the carrier may charge or slow you down")
+                }
+                .controlSize(.small)
+            }
         case .standby:
             Checklist(title: "Standby",
                       items: ["internet via \((status.uplink?.name ?? "wi-fi").lowercased())",
@@ -290,7 +314,7 @@ struct PanelView: View {
                     .disabled(!model.daemonReachable)
             }
             FooterButton(title: "Reconnect", systemImage: "arrow.clockwise") { model.reconnect() }
-                .disabled(!model.daemonReachable || status.state == .paused)
+                .disabled(!model.daemonReachable || status.state == .paused || status.state == .capped)
             FooterButton(title: mirror.running ? "Stop" : "Mirror",
                          systemImage: mirror.running ? "stop" : "rectangle.on.rectangle") {
                 mirror.toggle(device: status.device)
@@ -302,7 +326,7 @@ struct PanelView: View {
                 Button("Connections…") { openURL(model.dashboardURL) }
                     .disabled(!connected)
                 Button("Data Plan…") { editingPlan = true }
-                    .disabled(!(connected || status.state == .standby) || status.usage == nil)
+                    .disabled(!(connected || status.state == .standby || status.state == .capped) || status.usage == nil)
                 Toggle("Prefer Wi-Fi", isOn: Binding(
                     get: { status.preferWifi },
                     set: { model.setPreferWifi($0) }))
@@ -355,6 +379,7 @@ private struct StatusBadge: View {
         case .starting: "INIT"
         case .standby: "STANDBY"
         case .paused: "PAUSED"
+        case .capped: "CAPPED"
         case .waiting: "IDLE"
         case .unauthorized: "AUTH"
         case .tetheringMode, .error: "ERROR"
@@ -366,6 +391,7 @@ private struct StatusBadge: View {
         case .connected: .green
         case .starting: .orange
         case .standby, .paused, .waiting: .secondary
+        case .capped: .orange
         case .unauthorized, .tetheringMode, .error: .red
         }
     }
@@ -443,16 +469,18 @@ private struct UsageBar: View {
 
 /// Inline editor for the billing period, reset day and allowance.
 private struct PlanEditor: View {
-    let onSave: (String, Int, Int64, Bool) -> Void
+    let onSave: (String, Int, Int64, Bool, Bool) -> Void
     let onCancel: () -> Void
     @State private var daily: Bool
     @State private var resetDay: Int
     @State private var capGB: String
+    @State private var cutOff: Bool
     @State private var resetCounter = false
 
-    init(usage: Usage, onSave: @escaping (String, Int, Int64, Bool) -> Void, onCancel: @escaping () -> Void) {
+    init(usage: Usage, onSave: @escaping (String, Int, Int64, Bool, Bool) -> Void, onCancel: @escaping () -> Void) {
         self.onSave = onSave
         self.onCancel = onCancel
+        _cutOff = State(initialValue: usage.cutOff)
         _daily = State(initialValue: usage.period == "daily")
         _resetDay = State(initialValue: usage.resetDay)
         _capGB = State(initialValue: usage.capBytes > 0 ? Format.gb(usage.capBytes) : "")
@@ -492,6 +520,11 @@ private struct PlanEditor: View {
                     }
                 }
             }
+            Toggle("Stop phone data at the allowance", isOn: $cutOff)
+                .toggleStyle(.checkbox)
+                .foregroundStyle(.secondary)
+                .disabled((capBytes ?? 0) == 0)
+                .help("Like a modem's data limit: Cord stops using the phone until the plan resets, unless you resume")
             Toggle("Zero the counter now", isOn: $resetCounter)
                 .toggleStyle(.checkbox)
                 .foregroundStyle(.secondary)
@@ -499,7 +532,7 @@ private struct PlanEditor: View {
                 Spacer()
                 Button("Cancel", action: onCancel)
                 Button("Save") {
-                    if let cap = capBytes { onSave(daily ? "daily" : "monthly", resetDay, cap, resetCounter) }
+                    if let cap = capBytes { onSave(daily ? "daily" : "monthly", resetDay, cap, cutOff && cap > 0, resetCounter) }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(capBytes == nil)

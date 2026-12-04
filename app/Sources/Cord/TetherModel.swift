@@ -32,10 +32,15 @@ struct Usage: Decodable, Equatable {
     var capBytes: Int64
     var usedBytes: Int64
     var cycleEnd: Date?
+    /// Stop the phone's data at the allowance (daemon: cut_off).
+    var cutOff = false
+    /// Running past a reached allowance until then.
+    var overrideUntil: Date?
 
     enum CodingKeys: String, CodingKey {
         case period
         case resetDay = "reset_day", capBytes = "cap_bytes", usedBytes = "used_bytes", cycleEnd = "cycle_end"
+        case cutOff = "cut_off", overrideUntil = "override_until"
     }
 
     init(from decoder: Decoder) throws {
@@ -45,6 +50,8 @@ struct Usage: Decodable, Equatable {
         capBytes = try c.decode(Int64.self, forKey: .capBytes)
         usedBytes = try c.decode(Int64.self, forKey: .usedBytes)
         cycleEnd = try c.decodeIfPresent(String.self, forKey: .cycleEnd).flatMap(GoDate.parse)
+        cutOff = (try? c.decodeIfPresent(Bool.self, forKey: .cutOff)) ?? false
+        overrideUntil = (try? c.decodeIfPresent(String.self, forKey: .overrideUntil))?.flatMap(GoDate.parse)
     }
 }
 
@@ -73,7 +80,7 @@ enum GoDate {
 /// Mirrors the daemon's /status payload.
 struct TetherStatus: Decodable, Equatable {
     enum State: String, Decodable {
-        case waiting, unauthorized, tetheringMode = "tethering_mode", starting, connected, standby, paused, error
+        case waiting, unauthorized, tetheringMode = "tethering_mode", starting, connected, standby, paused, capped, error
     }
 
     var state: State
@@ -189,14 +196,29 @@ final class TetherModel {
 
     // MARK: Data plan
 
-    /// Sets the billing period, reset day and cap (0 = none); optionally zeroes the counter.
-    func setPlan(period: String, resetDay: Int, capBytes: Int64, reset: Bool = false) {
+    /// Sets the billing period, reset day, cap (0 = none) and cut-off; optionally zeroes the counter.
+    func setPlan(period: String, resetDay: Int, capBytes: Int64, cutOff: Bool, reset: Bool = false) {
         var req = URLRequest(url: base.appending(path: "usage"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "period": period, "reset_day": resetDay, "cap_bytes": capBytes, "reset": reset,
+            "period": period, "reset_day": resetDay, "cap_bytes": capBytes, "cut_off": cutOff, "reset": reset,
         ])
+        Task {
+            _ = try? await session.data(for: req)
+            await refresh()
+        }
+    }
+
+    /// Lets the phone's data run past a reached allowance: for some hours,
+    /// until the plan resets (hours nil), or stops it again (cancel).
+    func overrideCap(hours: Double? = nil, cancel: Bool = false) {
+        var req = URLRequest(url: base.appending(path: "usage/override"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = cancel ? ["cancel": true]
+            : hours.map { ["hours": $0] } ?? ["rest_of_period": true]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         Task {
             _ = try? await session.data(for: req)
             await refresh()

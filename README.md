@@ -186,7 +186,7 @@ The phone copy of sing-box is at `/data/local/tmp/sing-box`. At the first connec
 | `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go program. It finds the phone through adb, copies the proxy, and sets up the forward, the TUN and the network service. It checks them continuously. It removes all of them when you disconnect the phone or when a part fails. |
 | `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app. It shows the status, the speed with a traffic chart, the signal and network type, the data used against your plan, and warnings. It has Pause/Resume, Reconnect, Mirror and setup hints. |
 | `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server. An AI agent uses it to see and operate the phone through the same adb connection. |
-| Status API | — | `GET http://127.0.0.1:9091/status` (with `phone`, `usage`, `warnings`, `uplink` and `prefer_wifi`), `GET`/`POST /usage`, `GET`/`POST /prefs`, `POST /pause`, `/resume`, `/restart`. |
+| Status API | — | `GET http://127.0.0.1:9091/status` (with `phone`, `usage`, `warnings`, `uplink`, `prefer_wifi` and `link`), `GET`/`POST /usage`, `POST /usage/override`, `GET`/`POST /prefs`, `POST /pause`, `/resume`, `/restart`. |
 | Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/>. It shows each live connection. |
 
 `cordd` runs `adb` as your user, so it uses your `~/.android` keys. The binaries are in `/usr/local/lib/cord` and root owns them. Thus no file in your home folder runs as root.
@@ -288,7 +288,30 @@ curl -X POST 127.0.0.1:9091/usage -d '{"period":"daily","reset_day":1,"cap_bytes
 curl -X POST 127.0.0.1:9091/usage -d '{"period":"monthly","reset_day":15,"cap_bytes":50000000000,"reset":true}'
 ```
 
-`reset_day` is 1–28. `cap_bytes` 0 means no allowance. `reset` sets the counter to zero.
+`reset_day` is 1–28. `cap_bytes` 0 means no allowance. `reset` sets the counter to zero. `cut_off` (`true` or `false`) turns the data limit on or off. If you do not send it, the setting does not change.
+
+### Data limit (cut-off)
+
+A modem can stop its data when the plan is used up. Cord can do the same. In the **Data Plan…** editor, select **Stop phone data at the allowance**. You must set an allowance first.
+
+- When the counter reaches the allowance, Cord stops the tunnel. The panel shows **CAPPED**, and the warning and notification say until when. The Mac uses Wi-Fi or Ethernet, if it has one.
+- To continue on the phone, click **Resume 1 hour** or **Until reset**. If you resume, the carrier can charge more or decrease the speed. While Cord runs past the allowance, the panel shows **Stop now**.
+- At the start of the next billing period, the counter goes to zero and Cord uses the phone again. A resume ends at the same time.
+- The setting is off by default. Cord counts only traffic through Cord, so set the allowance a little below your plan.
+
+To resume or stop from a script:
+
+```bash
+curl -X POST 127.0.0.1:9091/usage/override -d '{"hours":1}'
+```
+
+```bash
+curl -X POST 127.0.0.1:9091/usage/override -d '{"rest_of_period":true}'
+```
+
+```bash
+curl -X POST 127.0.0.1:9091/usage/override -d '{"cancel":true}'
+```
 
 ## Mirror and control the phone from the Mac
 
@@ -414,7 +437,7 @@ The goal: a spare phone on a cable does the same work as a 5G modem or a portabl
 | Phase | Scope | Status |
 |---|---|---|
 | 1. Real network link | `cordd bench`; IPv6 when the phone has it; ping rejected, not answered locally; speed compared with the speed on the phone | Done. The overhead of Cord is in the noise. The mobile signal sets the speed, up to the USB 2 limit (~280 Mbit/s) |
-| 2. Modem status | Network type, carrier, bands, signal, battery and temperature in the menu bar; data used for each billing period (monthly or daily) with an allowance | Done |
+| 2. Modem status | Network type, carrier, bands, signal, battery and temperature in the menu bar; data used for each billing period (monthly or daily) with an allowance, and an optional data limit that stops the phone's data at the allowance | Done |
 | 3. Always-on safety | Warnings for mobile data off or no signal, roaming, heat, battery at 100% for a long time, and the allowance; notifications for the urgent warnings | Done. Doze needs no work (the phone does not doze while it charges). adb cannot set a charge limit without root, so Cord shows a warning |
 | 4. Installer | `make setup`, `make doctor`, and a self-contained `make dist` binary for Macs without Go, Xcode or Homebrew | Done, but: the binary is not Developer ID signed or notarised (this needs a paid Apple Developer account), and there are no automatic updates. GitHub Actions builds a release for each `v*` tag |
 | 5. Extras | Share the connection with other devices, SMS inbox, USSD balance codes, Linux | Dropped (see below) |
