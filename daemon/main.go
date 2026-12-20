@@ -53,6 +53,11 @@ func main() {
 		err = printStatus()
 	case "bench":
 		err = runBench(os.Args[2:])
+	case "session-host":
+		if len(os.Args) != 3 {
+			usage()
+		}
+		err = runHost(os.Args[2])
 	case "mcp":
 		err = runMCP()
 	case "mcp-register":

@@ -9,6 +9,8 @@ struct PanelView: View {
     let mirror: PhoneMirror
     @Environment(\.openURL) private var openURL
     @State private var editingPlan = false
+    @State private var showingSessions = false
+    @State private var sessions: [PhoneSession] = []
 
     private var status: TetherStatus { model.status }
     private var connected: Bool { status.state == .connected }
@@ -19,6 +21,29 @@ struct PanelView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if showingSessions {
+                SessionPanel(sessions: sessions) { showingSessions = false }
+            } else {
+                overview
+            }
+        }
+        .task(id: showingSessions) {
+            let previews = showingSessions
+            while !Task.isCancelled {
+                let current = await PhoneSession.load(previews: previews)
+                guard !Task.isCancelled else { return }
+                sessions = current
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .onDisappear {
+            sessions = []
+            showingSessions = false
+        }
+    }
+
+    private var overview: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(.horizontal, 14)
@@ -54,6 +79,21 @@ struct PanelView: View {
             } else {
                 guidance.padding(14)
             }
+            Hairline()
+            Button { showingSessions = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.stack")
+                    Text("Background sessions")
+                    Spacer()
+                    Text("\(sessions.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+                .font(.system(size: 12))
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             Hairline()
             if let err = mirror.error {
                 Text(err)

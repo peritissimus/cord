@@ -327,11 +327,11 @@ brew install scrcpy
 
 When the phone is on the cable with USB debugging allowed, an agent on the Mac can operate it through `adb`. Raw `adb` commands and screenshots work, but badly. The agent guesses tap positions from images. A swipe for the lock screen types into a text box. Back closes the app and not the menu. A phone that sleeps gives a black screenshot. `cordd mcp` gives the agent the data that it needs to prevent these errors:
 
-- **Named buttons, not pixels.** `ui_tree` reads the Android description of the screen (`uiautomator dump`). It lists each element with its label and tap center. Thus the agent taps "About device" and not `(571, 2233)`.
+- **Named buttons.** `ui_tree` reads the Android accessibility tree for the selected display. It lists each element with its label and tap center, so the agent can tap "About device" by name.
 - **The result of each action.** Each tap, swipe, key press or app launch returns the screen after the action. The agent does not need a second call to check.
 - **Real phone behavior.** The tools wake the screen if it sleeps. `wait_for` waits while an app loads. `scroll_to` scrolls until an item is on the screen, and stops at the end of a list.
 
-It is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It uses the official Go SDK. It runs as your user, never as root. It is separate from the tethering daemon and needs only `adb`. Thus it works when tethering is on or off.
+It is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It uses the official Go SDK. It runs as your user, never as root. It works with tethering on or off. Main screen control needs only `adb`. Background sessions use Android virtual displays. Manual control and the fallback backend use `scrcpy`, included in the installer.
 
 ### Register the server
 
@@ -375,12 +375,65 @@ For a different MCP client, set the binary in its config:
 | `long_press` | Long press by query or coordinates (menus, selection, drag handles) |
 | `scroll_to` | Scrolls until a match is on the screen. `tap: true` taps it when found |
 | `swipe` | Scrolls in a `direction`, or swipes between two points |
-| `type_text`, `clear_field` | Types ASCII into the focused field. Clears a field (if no field has focus, it clears the one field with text) |
+| `type_text`, `clear_field` | Types ASCII on the main screen or Unicode in a background session. Clears a field on the specified display |
 | `key` | home, back, recents, enter, delete, tab, escape, power, wake, sleep, volume, or a `KEYCODE_*` |
 | `open_app`, `list_apps` | Opens an app by package or common name (chrome, gemini, settings and others). Lists packages |
+| `list_sessions`, `resume_session`, `close_session` | Lists attached and resumable displays, reattaches a saved session or closes one by name |
 | `open_link`, `app_links` | Opens a URL or deep link as a VIEW intent, optionally in a specified app. Example: `https://blinkit.com/s/?q=milk` opens the Blinkit search results. Lists the schemes, hosts and paths that an app accepts |
 
 Action tools accept `no_observe: true`. Then they do not return the screen. All coordinates are device pixels.
+
+### Background sessions
+
+To use an app while someone uses the main screen, give `open_app` a session name. Cord creates a virtual Android display without opening a mirror window on the Mac. Use the same name on **every** call for that display. Omitting `session` targets the main screen, even if the last call used a background session.
+
+To try a source build without replacing the installed tethering daemon, run `make daemon` and set your MCP client's Cord command to the absolute path of `build/cordd` with the argument `mcp`. Restart the MCP client and check that `list_sessions` appears.
+
+| Tool | Arguments |
+|---|---|
+| `open_app` | `{"session":"prefs","app":"settings"}` |
+| `open_app` | `{"session":"math","app":"com.coloros.calculator"}` |
+| `list_sessions` | `{}` |
+| `ui_tree` | `{"session":"math"}` |
+| `swipe` | `{"session":"prefs","direction":"up"}` |
+| `screenshot` | `{"session":"prefs"}` |
+| `close_session` | `{"session":"math"}` |
+| `close_session` | `{"session":"prefs"}` |
+
+Use `list_apps` with `system: true` to check your phone's Calculator package. Names are case-sensitive, 1–32 letters or digits, with hyphens and underscores allowed after the first character. Each MCP connection can have up to five attached sessions. Reusing a name in `open_app` opens the app on that display. Other tools reject unknown or closed sessions. By default, exiting the client releases its displays. Closing a session destroys its display. Save changes first.
+
+#### Keep a session between conversations
+
+1. Start with `open_app` and `{"session":"prefs","app":"settings","persistent":true}`. Choose persistence when creating the session.
+2. After the first MCP connection exits, start a fresh client of the same type. Use `list_sessions` to find detached sessions and `resume_session` with `{"session":"prefs"}` to take ownership.
+3. Read `ui_tree` or `screenshot` with the session name before acting. Use `close_session` when done.
+
+A local Cord process keeps persistent displays alive in memory. Use the same Mac account, Cord build, backend setting and MCP client name to resume them. The name is a self-reported label. Cord relies on your Mac account for access control. A session can have only one attached connection. Restarting the host or the Mac ends its sessions. After upgrading, close any older displays through the menu.
+
+If the display process exits or USB disconnects, Cord waits for the original phone. It retries with increasing delays up to 30 seconds, creates a replacement display and tries to reopen the last confirmed app. It never replays taps, typed text or links. Unsaved app state may be lost. Inspect the replacement before acting. If the panel says **Reopen app**, call `open_app` with the existing session name.
+
+#### Display targeting and input
+
+- `ui_tree`, `screenshot`, `wait_for`, `tap`, `tap_text`, `long_press`, `swipe` and `scroll_to` accept `session`. Use the coordinates from that display. For `open_link`, specify both an existing session and an app.
+- Background sessions use the same Android user, accounts and app data. Launches and taps can change keyboard focus. Android can report the phone awake while a background display is active. Cord blocks `key` in a background session because Android can send it to the main screen. Use on-screen controls instead.
+- To type, tap an editable field, then call `type_text` with the same session. Cord checks that the field and its window still have keyboard focus. If focus moved to a different display, the edit stops. Wait until the phone is free before selecting the field again. Cord inserts Unicode at the selection and verifies the result. Use `clear_field` to empty it. Cord sends no simulated keystrokes and leaves the clipboard and keyboard settings alone. Newlines require a multiline field and do not press Enter. Password fields and apps that refuse direct editing return an error. Check the field before retrying an unverified edit.
+- Use different apps on each display. Android can move an existing app, redirect a launch or refuse a secondary display. Cord checks for the requested app on other displays before a background launch and verifies the result. A failed check does not undo an Android launch.
+- Cord shares one Android UI helper per phone across clients of the same host. It can read different displays in parallel and shuts down after 15 seconds of inactivity. If the helper cannot start, Cord can use a one-shot reader or a multi-window UI dump. Cord reports an error if it cannot identify the requested display.
+- Consecutive `ui_tree` calls in a named session can reuse a snapshot for up to 750 ms. Android accessibility events invalidate it. Actions, `wait_for` and the first read after a handback or reconnect request fresh data. If an app is slow to update, use `wait_for` with the expected label.
+- Default directional swipes in a session slow to a stop before Cord observes the screen. Set `duration_ms` or supply coordinates to use an explicit adb gesture.
+- The native backend drains frames on the phone without continuously encoding or streaming video. If creation fails, Cord tries a 720×1600 scrcpy display and discards its video stream. To force a backend, set `CORD_DISPLAY_BACKEND=native` or `CORD_DISPLAY_BACKEND=scrcpy` in the MCP environment. See the [phone benchmark](docs/session-benchmark.md).
+
+#### Manage running displays
+
+Click **Background sessions** in the Cord menu bar panel. Each row shows the client name, display number, current app, preview, backend and approximate Android app memory (PSS, excluding display overhead). A pin marks persistent sessions.
+
+- Click a preview or **Take over** to control that display in a scrcpy window. Cord pauses agent actions for the session while you have control. A busy session must finish its current action first.
+- Choose **Hand back** or close the window. The agent must inspect the display again before acting. A temporary session ends when both the agent and the manual window are gone.
+- Choose **Close…** and confirm to release a display, including a detached or reconnecting one.
+
+The panel uses a private local socket per display under `~/Library/Caches/Cord/sessions`. Only the open sessions view requests previews. Images stay in memory. Restart existing MCP clients after upgrading so they can publish their sessions.
+
+Native displays, background UI reads and editing use small helpers through Android’s `app_process` on Android 11 or newer. Cord sends them via adb and removes the temporary files. No APK is installed. The Go build embeds `daemon/android/display.dex` and `daemon/android/field.dex`. Use JDK 17 or newer, Android SDK platform 34 and build tools 34.0.0 to regenerate them. Run `scripts/build-display.sh` after editing `CordDisplay.java` and `scripts/build-field.sh` after editing `CordField.java`, `CordUI.java` or `CordSwipe.java`. Then rebuild Cord.
 
 ### What the agent sees
 

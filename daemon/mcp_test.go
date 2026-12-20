@@ -6,13 +6,13 @@ func TestTypeCommand(t *testing.T) {
 	cases := []struct {
 		in, want string
 	}{
-		{"hello world", `input text 'hello%sworld'`},
-		{"it's", `input text 'it'\''s'`},
-		{"a\nb", `input text 'a'; input keyevent KEYCODE_ENTER; input text 'b'`},
-		{"a\n\nb", `input text 'a'; input keyevent KEYCODE_ENTER; input keyevent KEYCODE_ENTER; input text 'b'`},
-		{"a\r\nb\rc", `input text 'a'; input keyevent KEYCODE_ENTER; input text 'b'; input keyevent KEYCODE_ENTER; input text 'c'`},
-		{"\nx\n", `input keyevent KEYCODE_ENTER; input text 'x'; input keyevent KEYCODE_ENTER`},
-		{"a\tb", `input text 'a'; input keyevent KEYCODE_TAB; input text 'b'`},
+		{"hello world", `input -d 0 text 'hello%sworld'`},
+		{"it's", `input -d 0 text 'it'\''s'`},
+		{"a\nb", `input -d 0 text 'a'; input -d 0 keyevent KEYCODE_ENTER; input -d 0 text 'b'`},
+		{"a\n\nb", `input -d 0 text 'a'; input -d 0 keyevent KEYCODE_ENTER; input -d 0 keyevent KEYCODE_ENTER; input -d 0 text 'b'`},
+		{"a\r\nb\rc", `input -d 0 text 'a'; input -d 0 keyevent KEYCODE_ENTER; input -d 0 text 'b'; input -d 0 keyevent KEYCODE_ENTER; input -d 0 text 'c'`},
+		{"\nx\n", `input -d 0 keyevent KEYCODE_ENTER; input -d 0 text 'x'; input -d 0 keyevent KEYCODE_ENTER`},
+		{"a\tb", `input -d 0 text 'a'; input -d 0 keyevent KEYCODE_TAB; input -d 0 text 'b'`},
 	}
 	for _, c := range cases {
 		got, err := typeCommand(c.in)
