@@ -53,6 +53,8 @@ func main() {
 		err = printStatus()
 	case "bench":
 		err = runBench(os.Args[2:])
+	case "js-worker":
+		err = runJSWorker(os.Stdin, os.Stdout)
 	case "session-host":
 		if len(os.Args) != 3 {
 			usage()

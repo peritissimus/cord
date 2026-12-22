@@ -23,14 +23,17 @@ type uiBridge struct {
 }
 
 type uiRequest struct {
-	ID      uint64 `json:"id"`
-	Display int    `json:"display"`
-	Op      string `json:"op"`
-	Pkg     string `json:"pkg,omitempty"`
-	Value   string `json:"value,omitempty"`
+	Before  *fieldState `json:"before,omitempty"`
+	After   *fieldState `json:"after,omitempty"`
+	ID      uint64      `json:"id"`
+	Display int         `json:"display"`
+	Op      string      `json:"op"`
+	Pkg     string      `json:"pkg,omitempty"`
+	Value   string      `json:"value,omitempty"`
 }
 
 type uiReply struct {
+	Field   *fieldState
 	ID      uint64
 	Display *int
 	Root    *uiNode
@@ -270,7 +273,7 @@ func (b *uiBridge) call(ctx context.Context, adb *ADB, sn string, req uiRequest)
 	case <-ctx.Done():
 		// Discard late read replies by ID. A cancelled read must not
 		// interrupt other displays sharing this connection.
-		if context.Cause(ctx) == errUIStalled || req.Op == "swipe" || req.Op == "insert" || req.Op == "clear" {
+		if context.Cause(ctx) == errUIStalled || req.Op == "click" || req.Before != nil || req.Op == "swipe" || req.Op == "insert" || req.Op == "clear" || req.Op == "replace" {
 			w.stop()
 		}
 		return uiReply{}, ctx.Err()

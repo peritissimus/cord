@@ -23,13 +23,16 @@ import (
 const maxSessions = 5
 
 type sessionPool struct {
-	ui     *uiBridge
-	mu     sync.Mutex
-	live   map[string]*displaySession
-	closed bool
+	mainBusy sync.RWMutex
+	ui       *uiBridge
+	mu       sync.Mutex
+	live     map[string]*displaySession
+	closed   bool
 }
 
 type displaySession struct {
+	previous    runSnapshot        // protected by busy
+	cancelRun   context.CancelFunc // protected by pool.mu
 	notice      string
 	handingBack bool
 	// key is stable across detach/reconnect. client is the current connection.
@@ -40,6 +43,7 @@ type displaySession struct {
 	// busy serializes app actions. A new owner must observe before acting.
 	canReuse      bool
 	needsReview   bool
+	reviewEpoch   uint64 // invalidates app handles after manual control or reattachment
 	restoreFailed bool
 	lastApp       string
 	serial        string
@@ -314,6 +318,10 @@ func onScreen[T interface{ sessionName() string }](p *phone, fn func(*phone, con
 			if d.needsReview && !tree && !shot && !(create && d.restoreFailed) {
 				return nil, nil, errors.New("session changed, inspect ui_tree or screenshot before acting")
 			}
+			if d.needsReview {
+				d.previous = runSnapshot{}
+			}
+			target.previous = &d.previous
 			if tree && d.canReuse && !d.needsReview {
 				target.readMode = "peek"
 			}
@@ -321,6 +329,9 @@ func onScreen[T interface{ sessionName() string }](p *phone, fn func(*phone, con
 			res, out, err := fn(&target, ctx, req, in)
 			d.canReuse = tree && err == nil
 			if err == nil && (tree || shot) {
+				if d.needsReview {
+					d.reviewEpoch++
+				}
 				d.needsReview = false
 			}
 			if err == nil && create {
@@ -344,6 +355,21 @@ func onScreen[T interface{ sessionName() string }](p *phone, fn func(*phone, con
 		sn, err := p.serial(ctx)
 		if err != nil {
 			return nil, nil, err
+		}
+		// A main-screen run must not interleave with other clients' input.
+		if p.sessions != nil {
+			lock := &p.sessions.mainBusy
+			if _, batch := any(in).(runIn); batch {
+				if !lock.TryLock() {
+					return nil, nil, errors.New("main screen is busy")
+				}
+				defer lock.Unlock()
+			} else {
+				if !lock.TryRLock() {
+					return nil, nil, errors.New("main screen run in progress")
+				}
+				defer lock.RUnlock()
+			}
 		}
 		target.boundSerial = sn
 		return fn(&target, ctx, req, in)

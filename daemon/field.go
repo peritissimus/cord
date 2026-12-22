@@ -35,16 +35,40 @@ func (p *phone) editField(ctx context.Context, value string, clear, noObserve bo
 	msg := fmt.Sprintf("typed %d characters", utf8.RuneCountInString(value))
 	if clear {
 		action, msg, value = "clear", "cleared the field", ""
-	} else if value == "" || len(value) > 65536 || strings.ContainsRune(value, 0) {
+	} else if !validFieldText(value) {
 		return nil, nil, errors.New("give 1–65536 bytes of text without NUL")
 	}
-	if err := p.runField(ctx, action, value); err != nil {
+	if err := p.runField(ctx, action, value, ""); err != nil {
 		return nil, nil, err
 	}
 	return p.act(ctx, "", msg, noObserve)
 }
 
-func (p *phone) runField(ctx context.Context, action, value string) error {
+type setTextIn struct {
+	screenInput
+	Text      string `json:"text" jsonschema:"replacement Unicode text, without submitting"`
+	NoObserve bool   `json:"no_observe,omitempty"`
+}
+
+func validFieldText(value string) bool {
+	return len(value) > 0 && len(value) <= 65536 && utf8.ValidString(value) && !strings.ContainsRune(value, 0)
+}
+
+func (p *phone) setText(ctx context.Context, _ *mcp.CallToolRequest, in setTextIn) (*mcp.CallToolResult, any, error) {
+	if !validFieldText(in.Text) {
+		return nil, nil, errors.New("give 1–65536 bytes of text without NUL")
+	}
+	if _, err := p.ensureAwake(ctx); err != nil {
+		return nil, nil, err
+	}
+	p.awakeChecked = true
+	if err := p.runField(ctx, "replace", in.Text, ""); err != nil {
+		return nil, nil, err
+	}
+	return p.act(ctx, "", "replaced focused text and verified it", in.NoObserve)
+}
+
+func (p *phone) runField(ctx context.Context, action, value, expected string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	apps, err := p.activeApps(ctx)
@@ -52,6 +76,9 @@ func (p *phone) runField(ctx context.Context, action, value string) error {
 		return err
 	}
 	pkg := apps[p.display]
+	if expected != "" && pkg != expected {
+		return errors.New("foreground app changed before editing")
+	}
 	if !pkgRE.MatchString(pkg) {
 		return errors.New("cannot identify the app on this display")
 	}
@@ -66,7 +93,7 @@ func (p *phone) runField(ctx context.Context, action, value string) error {
 				return fmt.Errorf("edit unconfirmed, inspect before retrying: %w", err)
 			}
 			if r.Result != "OK" {
-				return fmt.Errorf("background edit: %s", r.Result)
+				return fmt.Errorf("direct edit: %s", r.Result)
 			}
 			return nil
 		}
@@ -78,10 +105,10 @@ func (p *phone) runField(ctx context.Context, action, value string) error {
 	defer lock.Close()
 	out, err := p.runHelper(ctx, pkg, action, value)
 	if err != nil {
-		return fmt.Errorf("background edit failed: %w", err)
+		return fmt.Errorf("direct edit unconfirmed, inspect before retrying: %w", err)
 	}
 	if result := strings.TrimSpace(string(out)); result != "OK" {
-		return fmt.Errorf("background edit: %s", result)
+		return fmt.Errorf("direct edit: %s", result)
 	}
 	return nil
 }

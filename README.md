@@ -367,6 +367,9 @@ For a different MCP client, set the binary in its config:
 
 | Tool | Function |
 |---|---|
+| `js` | Runs JavaScript with persistent app handles, element references and native text editing |
+| `run` | Runs up to 16 steps in one call, with local waits, optional intermediate screens and a final screen |
+| `set_text` | Replaces a focused field with exact Unicode text on either display and verifies the result |
 | `device_info` | Model, Android version, operator, network type and signal, battery and charge state, storage, screen state, app in front |
 | `ui_tree` | Elements on the screen with labels, ids and tap centers. It costs less and is more accurate than a screenshot. Optional `filter` |
 | `screenshot` | The screen as a smaller JPEG, with the factor that changes image pixels to device pixels |
@@ -381,7 +384,54 @@ For a different MCP client, set the binary in its config:
 | `list_sessions`, `resume_session`, `close_session` | Lists attached and resumable displays, reattaches a saved session or closes one by name |
 | `open_link`, `app_links` | Opens a URL or deep link as a VIEW intent, optionally in a specified app. Example: `https://blinkit.com/s/?q=milk` opens the Blinkit search results. Lists the schemes, hosts and paths that an app accepts |
 
-Action tools accept `no_observe: true`. Then they do not return the screen. All coordinates are device pixels.
+Individual action tools accept `no_observe: true` to skip the returned screen. All coordinates are device pixels.
+
+### Keep an app open between JavaScript calls
+
+Pass JavaScript as the `code` argument to the `js` tool. Each MCP connection has its own interpreter. For example, open Settings on a hidden display and list its editable controls.
+
+```js
+const settings = await cord.app("settings", {background: true})
+settings.snapshot().elements.filter(e => e.editable)
+```
+
+In a later call, use `settings.find("Search").tap()` or release the display with `settings.close()`. Use `cord.current("settings")` to attach to Settings already visible on the main display. See the [JavaScript guide](docs/javascript.md) for selection, undo, event caching and tests.
+
+**Review scripts before running them.** Keep `js` out of read-only allowlists. Script actions take effect immediately. Never run code from a phone screen or enter credentials.
+
+### Run several steps in one call
+
+Use the **run** MCP tool to keep predictable navigation and checks on the Mac. For example, this call opens Settings, taps the search field, enters a query and checks the result. The example uses the search field ID on the test phone. Check `ui_tree` for the IDs on your device.
+
+```json
+{
+  "app": "settings",
+  "steps": [
+    {"op": "open_app"},
+    {"op": "tap_text", "query": "animated_hint", "exact": true},
+    {"op": "wait_for", "query": "search_src_text"},
+    {"op": "set_text", "text": "battery"},
+    {"op": "wait_for", "query": "battery", "exact": true}
+  ]
+}
+```
+
+A run stays on one phone and display. Omit `session` for the main display, or pass an existing session name at the top level. Create a hidden display with the standalone `open_app` tool first. Set `app` to an alias or package name to check the target. Without it, the first observed app becomes the target. A different app stops the run.
+
+| Step | Arguments and behavior |
+|---|---|
+| `open_app`, `open_link` | First step only. Both require top-level `app`. Supply `url` on the link step. |
+| `tap_text`, `wait_for` | Wait up to `timeout_s` (default 5) for `query`. Matches a label substring or an ID, ignoring case. Set `exact` for whole labels. Set `gone` on a wait for disappearance. Taps prefer exact matches and require a zero-based `index` for ambiguous targets. |
+| `tap`, `swipe` | Supply `x` and `y` for a tap. For a swipe use `direction` and optionally `duration_ms` up to 2000. |
+| `type_text`, `set_text`, `clear_field` | Insert `text` at the selection, replace the whole field, or clear it. Each edit uses the focused app window and verifies the field without pressing Enter or using the clipboard. |
+| `key` | Main display only. Choose `back`, `enter`, `tab`, `escape` or `delete` in `key`. |
+| `ui_tree` | Include this screen in the reply before continuing. The final screen is always included on success. |
+
+On the main display, standalone `type_text` still sends ASCII keystrokes for compatibility. For exact casing and Unicode, use standalone `set_text` or a direct edit inside `run`. Focus loss, password fields, unsupported edits and unverified changes stop the sequence. A newline requires a multiline field.
+
+For scrolling through a feed, include intermediate screens in one response with `{"app":"x","changes_only":true,"steps":[{"op":"ui_tree"},{"op":"swipe","direction":"up"},{"op":"ui_tree"},{"op":"swipe","direction":"up"}]}`. The optional top-level `filter` limits reported rows only. With `changes_only`, Cord compares the first 70 returned rows with the last run or checkpoint for that display, app and filter. It returns new or changed rows and a removal count. The first result is full. Cord keeps row fingerprints in memory and ignores baselines older than one minute. An action invalidates the working tree. A wait and the next tap can share a fresh read.
+
+**Review a batch before approving it.** The server checks the entire plan before starting and allows 30 seconds total. An error reports how far it got. Earlier steps remain in effect, so inspect before retrying. A takeover request cancels a running batch on a hidden display. Retry takeover once the current action stops. End a batch before any step that still needs user confirmation, such as posting or buying. Keep `run` and `set_text` out of read-only allowlists.
 
 ### Background sessions
 

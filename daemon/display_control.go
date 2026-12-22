@@ -18,6 +18,10 @@ func (p *phone) takeOver(d *displaySession) error {
 	if !d.alive() || d.id <= 0 {
 		return errors.New("display offline")
 	}
+	if d.cancelRun != nil {
+		d.cancelRun()
+		return errors.New("stopping the running sequence, retry takeover in a moment")
+	}
 	if !d.busy.TryLock() {
 		return errors.New("agent is busy, try again after its current action")
 	}

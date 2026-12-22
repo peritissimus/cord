@@ -2,6 +2,7 @@ import android.app.UiAutomation;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.BufferedReader;
 import java.util.HashMap;
@@ -21,6 +22,7 @@ final class CordUI {
         int window = -1;
         long changed, scrolled, generation, saved, lastUse;
         JSONObject tree;
+        Map<String, AccessibilityNodeInfo> refs = new HashMap<>();
 
         synchronized void invalidate() {
             tree = null;
@@ -104,9 +106,11 @@ final class CordUI {
                     screen.tree = null;
                     generation = screen.generation;
                 }
-                JSONObject root = CordField.root(window);
+                Map<String, AccessibilityNodeInfo> refs = new HashMap<>();
+                JSONObject root = CordField.root(window, refs);
                 if (root != null && (!launch || root.has("Children") || root.has("Text"))) {
                     synchronized (screen) {
+                        screen.refs = refs;
                         if (generation == screen.generation) {
                             screen.saved = SystemClock.uptimeMillis();
                             screen.tree = root;
@@ -142,17 +146,29 @@ final class CordUI {
                 case "peek": case "tree": case "after": case "launch":
                     reply.put("root", read(screen, display, op));
                     break;
+                case "click":
+                    String id = request.getString("value");
+                    AccessibilityNodeInfo node;
+                    synchronized (screen) { node = screen.refs.get(id); }
+                    screen.invalidate();
+                    clearFrameworkCache();
+                    reply.put("result", CordField.click(ui, display, request.getString("pkg"), id, node));
+                    break;
+                case "editor":
+                    if (request.has("before")) screen.invalidate();
+                    clearFrameworkCache();
+                    reply.put("result", CordEditor.apply(ui,display,request.getString("pkg"),request,reply));
+                    break;
                 case "swipe":
                     screen.invalidate();
                     clearFrameworkCache();
                     reply.put("result", CordSwipe.swipe(ui, display, request.getString("value")));
                     break;
-                case "insert": case "clear":
-                    if (display == 0) throw new IllegalArgumentException();
+                case "insert": case "clear": case "replace":
                     screen.invalidate();
                     clearFrameworkCache();
                     reply.put("result", CordField.edit(ui, display, request.getString("pkg"),
-                            request.optString("value", ""), "clear".equals(op)));
+                            request.optString("value", ""), op));
                     break;
                 default: throw new IllegalArgumentException();
             }

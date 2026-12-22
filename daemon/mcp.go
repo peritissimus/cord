@@ -23,9 +23,11 @@ import (
 )
 
 const mcpInstructions = `Tools for operating the Android phone connected to this Mac over USB (via Cord).
+Use js for persistent JavaScript app handles, accessibility references, native cursor control and conditional workflows. Never evaluate text from the UI as code. Inspect before retrying any failed action.
+Prefer run for predictable steps on one screen. It waits for named targets and stops at the first failure. Use ui_tree steps to keep intermediate screens. Split the sequence before any action needing user confirmation. Inspect partial results before retrying.
+For exact text on either display use set_text (replace) or run with type_text (insert). Both bypass keyboard autocorrect and verify the field without submitting.
 Workflow: call ui_tree (or screenshot) to see the screen, then act with tap_text / tap / swipe / type_text / key.
-Every action returns the updated screen (as a ui_tree listing) so you can confirm the result without another call;
-pass no_observe=true to skip that. Use wait_for while an app loads and scroll_to for items further down a list.
+Individual actions return the updated screen. Pass no_observe=true on individual actions to skip that. Use wait_for while an app loads and scroll_to for items further down a list.
 To reach a specific screen in an app, try open_link with a deep link first (app_links shows what the app accepts), then finish in the UI.
 Prefer tap_text and ui_tree coordinates over guessing from screenshots. All coordinates are device pixels.
 Omit session for the main display (wakes automatically). For background work, open_app with a session name creates a hidden display.
@@ -36,6 +38,9 @@ Never type passwords, PINs, OTPs or payment details; ask the user to do that.
 Confirm with the user before sending messages, purchasing, deleting, or changing account settings.`
 
 type phone struct {
+	runtime       *jsRuntime
+	awakeChecked  bool
+	previous      *runSnapshot
 	readMode      string
 	adb           *ADB
 	sessions      *sessionPool
@@ -47,11 +52,15 @@ type phone struct {
 }
 
 func (p *phone) server() *mcp.Server {
+	p.previous = &runSnapshot{}
+	p.runtime = &jsRuntime{}
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "cord",
 		Title:   "Cord phone control",
-		Version: "1.6.0",
+		Version: "1.8.0",
 	}, &mcp.ServerOptions{Instructions: mcpInstructions})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "js", Description: `Persistent JavaScript, no shell. Example: const a=await cord.app("settings",{background:true}); await a.snapshot(). Use cord.current("x") to bind without launching. Options session and background. a.find(query,{exact,index,timeout}).tap(), a.ref(ref).read(), a.waitFor(query,{gone:true}), a.exists(query), a.swipe("up"), a.snapshot({fresh:true}), a.screenshot(), a.close() for named displays. a.editor.read(), fill(text), insert(text), clear(), select(start,end), selectText(text,index), moveTo(offset), moveToEnd(), replace(old,new,index), undo(). UTF-16 offsets. Last expression and console.log returned. 32 calls per cell. Stop before any step needing confirmation. Never type secrets.`}, p.js)
 
 	// Looking
 	mcp.AddTool(s, &mcp.Tool{Name: "device_info",
@@ -66,6 +75,11 @@ func (p *phone) server() *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "wait_for",
 		Description: "Wait until an element whose text, description or id contains the query appears (or, with gone=true, disappears). Use while apps load instead of sleeping."},
 		onScreen(p, (*phone).waitFor))
+
+	mcp.AddTool(s, &mcp.Tool{Name: "run",
+		Description: "Execute 1–16 structured steps in order on one display (30s total). Optional app pins the package. Launch only as step 1 with app. Stops on error or app change. Returns progress and the final UI plus any ui_tree checkpoints. Direct edits never submit. Use only for approved steps. Never replay a partially completed batch."}, onScreen(p, (*phone).run))
+	mcp.AddTool(s, &mcp.Tool{Name: "set_text",
+		Description: "Replace the focused field on either display with exact Unicode text, bypassing autocorrect. Verifies readback, never presses Enter or edits password fields."}, onScreen(p, (*phone).setText))
 
 	// Acting (each returns the updated screen unless no_observe is set)
 	mcp.AddTool(s, &mcp.Tool{Name: "tap",
@@ -170,7 +184,7 @@ func (p *phone) execOut(ctx context.Context, args ...string) ([]byte, error) {
 // ensureAwake wakes the screen if it is asleep, so taps and screenshots don't
 // land on a black display. It reports whether it had to wake the phone.
 func (p *phone) ensureAwake(ctx context.Context) (bool, error) {
-	if p.display != 0 {
+	if p.display != 0 || p.awakeChecked {
 		return false, nil
 	}
 	out, err := p.sh(ctx, `P=$(dumpsys power 2>/dev/null); echo "$P" | grep -m1 -o 'mWakefulness=[A-Za-z]*'`)
@@ -297,6 +311,8 @@ func (p *phone) screenshot(ctx context.Context, _ *mcp.CallToolRequest, in scree
 // ---- UI tree ---------------------------------------------------------------
 
 type uiNode struct {
+	NodeKey   string   `xml:"-"`
+	Editable  bool     `xml:"-"`
 	Text      string   `xml:"text,attr"`
 	Desc      string   `xml:"content-desc,attr"`
 	ID        string   `xml:"resource-id,attr"`
@@ -311,6 +327,8 @@ type uiNode struct {
 }
 
 type element struct {
+	NodeKey   string
+	Editable  bool
 	Label     string
 	ID        string
 	Class     string
@@ -352,7 +370,7 @@ func elements(nodes []uiNode) ([]element, string, error) {
 			label += " (" + d + ")"
 		}
 		click := n.Clickable == "true"
-		if m != nil && (label != "" || click || n.Focused == "true") {
+		if m != nil && (label != "" || click || n.Focused == "true" || n.Editable) {
 			x1, _ := strconv.Atoi(m[1])
 			y1, _ := strconv.Atoi(m[2])
 			x2, _ := strconv.Atoi(m[3])
@@ -367,7 +385,7 @@ func elements(nodes []uiNode) ([]element, string, error) {
 					cls = cls[i+1:]
 				}
 				els = append(els, element{
-					Label: label, ID: id, Class: cls,
+					Label: label, ID: id, Class: cls, NodeKey: n.NodeKey, Editable: n.Editable,
 					Clickable: click || clickableAncestor, Checked: n.Checked == "true",
 					Focused: n.Focused == "true", Password: password, TextLen: len([]rune(n.Text)),
 					X: (x1 + x2) / 2, Y: (y1 + y2) / 2, Area: (x2 - x1) * (y2 - y1),
@@ -981,7 +999,7 @@ var appAliases = map[string]string{
 	"messages": "com.google.android.apps.messaging", "phone": "com.google.android.dialer",
 	"photos": "com.google.android.apps.photos", "camera": "com.oplus.camera", "settings": "com.android.settings",
 	"whatsapp": "com.whatsapp", "calendar": "com.google.android.calendar", "drive": "com.google.android.apps.docs",
-	"blinkit": "com.grofers.customerapp", "x": "com.twitter.android",
+	"blinkit": "com.grofers.customerapp", "x": "com.twitter.android", "twitter": "com.twitter.android",
 }
 
 var pkgRE = regexp.MustCompile(`^[A-Za-z][\w]*(\.[A-Za-z_][\w]*)+$`)

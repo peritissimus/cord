@@ -141,7 +141,9 @@ func runHost(path string) error {
 			defer conn.Close()
 			p := &phone{adb: adb, sessions: pool, client: fmt.Sprint(number)}
 			defer pool.release(p.client)
-			_ = p.server().Run(ctx, &mcp.IOTransport{Reader: conn, Writer: conn})
+			server := p.server()
+			defer p.runtime.close()
+			_ = server.Run(ctx, &mcp.IOTransport{Reader: conn, Writer: conn})
 		}()
 	}
 }

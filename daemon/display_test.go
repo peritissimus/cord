@@ -199,6 +199,13 @@ esac`)
 	call("open_app", `{"app":"com.calc","session":"math","no_observe":true}`, false)
 	call("open_app", `{"app":"x","session":"math","no_observe":true}`, true)
 	call("key", `{"session":"math","key":"home"}`, true)
+	call("run", `{"session":"math","steps":[{"op":"tap_text","query":"seven"},{"op":"key","key":"back"}]}`, true)
+	call("run", `{"session":"math","steps":[{"op":"ui_tree","session":"other"}]}`, true)
+	call("run", `{"session":"missing","steps":[{"op":"ui_tree"}]}`, true)
+	call("run", `{"session":"","steps":[{"op":"ui_tree"}]}`, true)
+	if got := call("run", `{"app":"com.calc","session":"math","steps":[{"op":"wait_for","query":"seven"},{"op":"ui_tree"},{"op":"tap_text","index":0,"query":"seven"}],"changes_only":true}`, false); !strings.Contains(got, "unchanged") || !strings.Contains(got, "seven") || strings.Contains(got, "secret") || strings.Contains(got, "feed") {
+		t.Fatal(got)
+	}
 	call("type_text", `{"session":"math","text":""}`, true)
 	call("type_text", `{"session":"math","text":"cord тест","no_observe":true}`, false)
 	call("clear_field", `{"session":"math","no_observe":true}`, false)
@@ -225,7 +232,7 @@ esac`)
 	if strings.Contains(log, "cord тест") || strings.Contains(log, "Y29yZCDRgtC10YHRgg==") || strings.Count(log, "CordField 3 com.calc") != 2 {
 		t.Fatal("unexpected text arguments or display")
 	}
-	if strings.Count(log, "shell input ") != 2 || !strings.Contains(log, "input -d 3 tap 11 14") || !strings.Contains(log, "input -d 3 swipe 360 1120 360 480 300") || strings.Count(log, "am start") != 1 {
+	if strings.Count(log, "shell input ") != 3 || !strings.Contains(log, "input -d 3 tap 11 14") || !strings.Contains(log, "input -d 3 swipe 360 1120 360 480 300") || strings.Count(log, "am start") != 1 {
 		t.Fatal(log)
 	}
 }
