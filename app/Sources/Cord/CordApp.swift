@@ -16,7 +16,7 @@ struct CordApp: App {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(6)) // collect a few samples
                 let renderer = ImageRenderer(content:
-                    PanelView(model: model, mirror: mirror)
+                    PanelView(model: model, mirror: mirror, snapshot: true)
                         .background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.colorScheme, .dark))
                 renderer.scale = 2
@@ -150,13 +150,13 @@ enum Format {
     }
 
     /// Fixed-shape rates so figures don't jump: "53 B/s", "1.0 KB/s", "12.4 MB/s".
-    static func rate(_ n: Int64) -> String {
+    static func rate(_ n: Int64) -> (value: String, unit: String) {
         let v = Double(n)
         switch v {
-        case 1_000_000_000...: return String(format: "%.2f GB/s", v / 1_000_000_000)
-        case 1_000_000...: return String(format: "%.1f MB/s", v / 1_000_000)
-        case 1_000...: return String(format: "%.1f KB/s", v / 1_000)
-        default: return "\(n) B/s"
+        case 1_000_000_000...: return (String(format: "%.2f", v / 1_000_000_000), "GB/s")
+        case 1_000_000...: return (String(format: "%.1f", v / 1_000_000), "MB/s")
+        case 1_000...: return (String(format: "%.1f", v / 1_000), "KB/s")
+        default: return (String(n), "B/s")
         }
     }
 
@@ -182,11 +182,11 @@ enum Format {
         return v == v.rounded() ? String(format: "%.0f", v) : String(format: "%.1f", v)
     }
 
-    /// "resets tomorrow" / "resets 1 Jan"
+    /// Billing cycle reset date for the data plan row.
     static func resets(_ u: Usage) -> String {
         guard let end = u.cycleEnd else { return "" }
-        if u.period == "daily" { return "resets at midnight" }
-        return "resets " + end.formatted(.dateTime.day().month(.abbreviated))
+        if u.period == "daily" { return "Resets at midnight" }
+        return "Resets " + end.formatted(.dateTime.day().month(.abbreviated))
     }
 
     /// "4m 12s", "2h 05m"
@@ -205,19 +205,6 @@ enum Format {
         case 1_000_000...: return String(format: "%.1f MB/s", v / 1_000_000)
         default: return String(format: "%.0f KB/s", v / 1_000)
         }
-    }
-
-    /// Always 5 characters for the menu bar: "12.4M", " 840K", "   0B".
-    static func compactRate(_ n: Int64) -> String {
-        let v = Double(n)
-        let s: String
-        switch v {
-        case 100_000_000...: s = String(format: "%.0fM", v / 1_000_000)
-        case 1_000_000...: s = String(format: "%.1fM", v / 1_000_000)
-        case 1_000...: s = String(format: "%.0fK", v / 1_000)
-        default: s = "\(n)B"
-        }
-        return String(repeating: " ", count: max(0, 5 - s.count)) + s
     }
 }
 

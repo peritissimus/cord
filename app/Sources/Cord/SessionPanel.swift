@@ -116,26 +116,27 @@ struct SessionPanel: View {
             HStack(spacing: 2) {
                 Button(action: back) {
                     Image(systemName: "chevron.left")
-                        .frame(width: 40, height: 42)
+                        .frame(width: 40, height: 40)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(CordButtonStyle())
                 .accessibilityLabel("Back to Cord")
-                Text("SESSIONS")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .tracking(1.2)
+                Text("Sessions")
+                    .font(.system(size: 14, weight: .semibold))
                 Spacer()
                 Text("\(rows.count) open")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .padding(.trailing, 14)
             }
+            .padding(.leading, 4)
+            .frame(height: 48)
             Divider()
             if rows.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "rectangle.stack")
-                        .font(.system(size: 22, weight: .light))
+                        .font(.system(size: 22, weight: .medium))
                         .foregroundStyle(.secondary)
                     Text("No background sessions").font(.system(size: 13, weight: .medium))
                     Text("Ask an agent to open an app in a named Cord session.")
@@ -144,7 +145,7 @@ struct SessionPanel: View {
                         .font(.system(size: 12))
                         .frame(maxWidth: 210)
                 }
-                .frame(maxWidth: .infinity, minHeight: 164)
+                .frame(maxWidth: .infinity, minHeight: 158)
             } else if rows.count > 3 {
                 ScrollView { sessionList }.frame(height: 444)
             } else {
@@ -154,7 +155,7 @@ struct SessionPanel: View {
                 Text(error).font(.caption).foregroundStyle(.secondary).padding(12)
             }
         }
-        .frame(width: 300)
+        .frame(width: CordStyle.width)
     }
 
     private var sessionList: some View {
@@ -177,14 +178,14 @@ struct SessionPanel: View {
                                     .foregroundStyle(.secondary).help("Kept after the agent exits")
                             }
                             Spacer(minLength: 2)
-                            Text("#\(row.info.display)").font(.system(size: 11, design: .monospaced))
+                            Text("#\(row.info.display)").font(.system(size: 12))
                                 .foregroundStyle(.secondary).monospacedDigit()
                         }
                         HStack(spacing: 6) {
                             Circle().fill(row.info.recovering ? Color.orange :
-                                row.info.manual ? .accentColor : row.info.state == "detached" ? .secondary : .green)
+                                row.info.manual ? .accentColor : row.info.state == "detached" ? .secondary : CordStyle.mint)
                                 .frame(width: 6, height: 6)
-                            Text(row.info.status).font(.system(size: 11, weight: .medium))
+                            Text(row.info.status).font(.system(size: 12, weight: .medium))
                                 .lineLimit(1).help(row.info.status)
                         }
                         if confirming == row.id {
@@ -196,7 +197,7 @@ struct SessionPanel: View {
                             }.controlSize(.small)
                         } else {
                             Text(row.info.notice ?? row.info.package ?? (row.info.recovering ? "Waiting for phone" : "Loading app…"))
-                                .font(.system(size: 10.5, design: .monospaced))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle)
                                 .help(row.info.notice ?? row.info.package ?? "")
@@ -218,11 +219,11 @@ struct SessionPanel: View {
                                 Button("Close…") { error = nil; confirming = row.id }
                                     .disabled(pending != nil)
                             }
-                            .controlSize(.small).padding(.top, 3)
+                            .controlSize(.regular).padding(.top, 3)
                         }
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 18)
                 .frame(height: 148)
                 if row.id != rows.last?.id { Divider().padding(.leading, 14) }
             }
@@ -256,7 +257,7 @@ private struct SessionThumbnail: View {
 
     var body: some View {
         ZStack {
-            Color.primary.opacity(0.045)
+            CordStyle.surface
             if let bytes = info.preview, let image = NSImage(data: bytes) {
                 Image(nsImage: image).resizable().scaledToFit()
             } else {
