@@ -137,7 +137,7 @@ esac`
 	}
 	b, _ := os.ReadFile(log)
 	calls := string(b)
-	if strings.Contains(calls, "café") || strings.Contains(calls, "Y2Fmw6k=") || strings.Count(calls, "input -d") != 1 || strings.Count(calls, "dumpsys power") != 3 || strings.Count(calls, "uiautomator dump") != 4 {
+	if strings.Contains(calls, "café") || strings.Contains(calls, "Y2Fmw6k=") || strings.Count(calls, "input -d") != 1 || strings.Count(calls, "dumpsys power") != 1 || strings.Count(calls, "uiautomator dump") != 4 {
 		t.Fatal(calls)
 	}
 	p.sessions.mainBusy.Lock()

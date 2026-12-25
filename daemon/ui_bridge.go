@@ -8,8 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -51,10 +56,56 @@ type uiWorker struct {
 	seq      uint64
 	pending  map[uint64]chan uiReply
 	idle     *time.Timer
+	since    time.Time
 	stopping bool
 }
 
-const idleUI = 15 * time.Second
+const (
+	idleUI   = 15 * time.Second
+	turnUI   = 2 * time.Second  // shortest turn while another host waits
+	waitUI   = 18 * time.Second // longer than idleUI, for hosts that never yield
+	wantedUI = 3 * time.Second
+)
+
+// Android has one UiAutomation connection. Clients of one build share a host
+// and its helper, but an older build still running has a host of its own. A
+// waiting host leaves a note, and the holder gives way between requests.
+func wantPath() string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("cord-%d-ui.want", os.Getuid()))
+}
+
+func wanted(path string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) > wantedUI {
+		return false
+	}
+	by, err := os.ReadFile(path)
+	return err == nil && string(by) != strconv.Itoa(os.Getpid())
+}
+
+func askTurn(path string) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0600)
+	if err == nil {
+		fmt.Fprint(f, os.Getpid())
+		f.Close()
+	}
+}
+
+var errUIBusy = errors.New("another program is using Android's screen reader, try again when it finishes")
+
+// Our own helper has already exited here, so a match belongs to someone else.
+func uiTaken(ctx context.Context, adb *ADB, sn string) bool {
+	out, err := adb.shell(ctx, sn, "ps -A -o ARGS")
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, "app_process ") && (strings.Contains(line, " CordField") || strings.Contains(line, "uiautomator")) {
+			return true
+		}
+	}
+	return false
+}
 
 func (b *uiBridge) shutdown() {
 	b.mu.Lock()
@@ -133,7 +184,7 @@ func (b *uiBridge) connect(ctx context.Context, adb *ADB, sn string) (*uiWorker,
 	}
 	w := &uiWorker{
 		cmd: cmd, in: in, ready: make(chan struct{}), done: make(chan struct{}),
-		pending: make(map[uint64]chan uiReply),
+		pending: make(map[uint64]chan uiReply), since: time.Now(),
 	}
 	if b.phones == nil {
 		b.phones = make(map[string]*uiWorker)
@@ -152,14 +203,21 @@ func (b *uiBridge) connect(ctx context.Context, adb *ADB, sn string) (*uiWorker,
 	return w, nil
 }
 
-func (w *uiWorker) armIdleLocked() {
+func (w *uiWorker) armIdleLocked() { w.armLocked(time.Now().Add(idleUI)) }
+
+func (w *uiWorker) armLocked(deadline time.Time) {
 	var timer *time.Timer
-	timer = time.AfterFunc(idleUI, func() {
+	timer = time.AfterFunc(500*time.Millisecond, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if w.idle == timer && len(w.pending) == 0 {
-			w.stopLocked()
+		if w.idle != timer || len(w.pending) != 0 {
+			return
 		}
+		if !time.Now().Before(deadline) || w.seq > 0 && wanted(wantPath()) {
+			w.stopLocked()
+			return
+		}
+		w.armLocked(deadline)
 	})
 	w.idle = timer
 }
@@ -201,6 +259,26 @@ var errUIStalled = errors.New("Android UI helper stalled")
 // Only a failure before dispatch may use the one-shot helper for an edit.
 // A lost acknowledgement is never an instruction to repeat a write.
 func (b *uiBridge) call(ctx context.Context, adb *ADB, sn string, req uiRequest) (uiReply, error) {
+	r, err := b.callOnce(ctx, adb, sn, req)
+	if !errors.Is(err, errUIUnavailable) || !uiTaken(ctx, adb, sn) {
+		return r, err
+	}
+	// Nothing was sent yet, so even an edit is safe to try again.
+	for start := time.Now(); time.Since(start) < waitUI; {
+		askTurn(wantPath())
+		select {
+		case <-ctx.Done():
+			return uiReply{}, errUIBusy
+		case <-time.After(300 * time.Millisecond):
+		}
+		if r, err = b.callOnce(ctx, adb, sn, req); !errors.Is(err, errUIUnavailable) {
+			return r, err
+		}
+	}
+	return uiReply{}, errUIBusy
+}
+
+func (b *uiBridge) callOnce(ctx context.Context, adb *ADB, sn string, req uiRequest) (uiReply, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, 8*time.Second, errUIStalled)
 	defer cancel()
 	w, err := b.connect(ctx, adb, sn)
@@ -241,9 +319,14 @@ func (b *uiBridge) call(ctx context.Context, adb *ADB, sn string, req uiRequest)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		delete(w.pending, req.ID)
-		if !w.stopping && len(w.pending) == 0 {
-			w.armIdleLocked()
+		if w.stopping || len(w.pending) != 0 {
+			return
 		}
+		if time.Since(w.since) > turnUI && wanted(wantPath()) {
+			w.stopLocked()
+			return
+		}
+		w.armIdleLocked()
 	}()
 	// One complete JSON line per request. Cancellation also unblocks a
 	// stalled USB write, including one larger than the pipe buffer.

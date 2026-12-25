@@ -161,8 +161,10 @@ func (j *jsRuntime) exchange(c *jsCell, code string) (*mcp.CallToolResult, error
 					log.WriteString(*cmd.Text)
 					log.WriteByte('\n')
 				}
-			case c.calls >= 32:
-				stopped = errors.New("32 device calls per cell, inspect before continuing")
+			case c.halted != nil:
+				stopped = c.halted
+			case c.calls >= maxCalls:
+				stopped = fmt.Errorf("%d device calls per cell, inspect before continuing", maxCalls)
 			default:
 				c.calls++
 				value, stopped = c.command(cmd)

@@ -28,6 +28,36 @@ type sessionPool struct {
 	mu       sync.Mutex
 	live     map[string]*displaySession
 	closed   bool
+	awakeAt  map[string]time.Time // last confirmed wake state, by phone
+}
+
+// Reuse a wake check for a moment, so a run of quick actions pays for one.
+const awakeFor = 3 * time.Second
+
+func (s *sessionPool) recentlyAwake(sn string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.awakeAt[sn]
+	return ok && time.Since(at) < awakeFor
+}
+
+func (s *sessionPool) setAwake(sn string, awake bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !awake {
+		delete(s.awakeAt, sn)
+		return
+	}
+	if s.awakeAt == nil {
+		s.awakeAt = map[string]time.Time{}
+	}
+	s.awakeAt[sn] = time.Now()
 }
 
 type displaySession struct {

@@ -63,7 +63,15 @@ def main():
             measure('Fresh snapshot', 'a.snapshot({fresh:true}).elements.length')
             assert js('const button=a.find("animated_hint",{exact:true}); button.read().label') == 'Search'
             assert js('a.snapshot({fresh:true}).elements.some(e=>e.ref===button.ref)') == 'true'
-            print('Saved ref tap', timed('await a.ref(button.ref).tap()')[0], 'ms', flush=True)
+            phone_awake = 'asleep' not in js('const scan=a.collect({pages:3,images:true}); scan.error||""')
+            if phone_awake:
+                assert js('scan.pages.length>1 && scan.pages.every(p=>p.text.length)') == 'true'
+                assert js('a.collect({pages:9,direction:"down"}).stopped') == 'end'
+                js('a.waitFor("animated_hint",{exact:true})')
+            else:
+                print('Phone asleep, scan skipped', flush=True)
+            js('const button2=a.find("animated_hint",{exact:true})')
+            print('Saved ref tap', timed('await a.ref(button2.ref).tap()')[0], 'ms', flush=True)
             assert js('a.waitFor("search_src_text"); a.editor.read().text.length') == '0'
             failure('button.tap()', 'stale')
             js('let flag=false')

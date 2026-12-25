@@ -163,6 +163,8 @@ func (p *phone) renderRun(els []element, app string, in runIn) string {
 	return fmt.Sprintf("app: %s (changes, %d previous rows removed)\n%s", app, removed, added.String())
 }
 
+const launchWait = 3 * time.Second
+
 type sequence struct {
 	verifiedField *fieldState // last confirmed value in this cell, checked on the device before every write
 	phone         *phone
@@ -183,6 +185,15 @@ func (r *sequence) read(ctx context.Context) error {
 	}
 	r.phone.readMode = r.mode
 	els, pkg, err := r.phone.dumpUI(ctx)
+	// The previous app can stay in front for a moment after a launch.
+	for end := time.Now().Add(launchWait); err == nil && r.mode == "launch" && r.app != "" && pkg != r.app && time.Now().Before(end); {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+			els, pkg, err = r.phone.dumpUI(ctx)
+		}
+	}
 	r.phone.readMode = ""
 	if err != nil {
 		return err
@@ -233,6 +244,22 @@ func (s runStep) match(els []element) (element, bool, error) {
 	return target, true, nil
 }
 
+// missing names the target, so a script with many steps shows which one failed.
+func (s runStep) missing(els []element, timeout time.Duration, err error) error {
+	verb, hint := "appear", ""
+	if s.Gone {
+		verb = "disappear"
+	} else if s.Exact {
+		// Apps often add words to a label once a control is selected.
+		loose := s
+		loose.Exact, loose.Index = false, new(int)
+		if _, ok, _ := loose.match(els); ok {
+			hint = ", but a longer label contains it, so try without exact"
+		}
+	}
+	return fmt.Errorf("%q did not %s within %v%s: %w", s.Query, verb, timeout, hint, err)
+}
+
 func (r *sequence) wait(ctx context.Context, s runStep) (element, error) {
 	timeout := 5 * time.Second
 	if s.TimeoutS > 0 {
@@ -242,6 +269,9 @@ func (r *sequence) wait(ctx context.Context, s runStep) (element, error) {
 	defer stop()
 	for {
 		if err := r.read(wait); err != nil {
+			if wait.Err() != nil && ctx.Err() == nil {
+				return element{}, s.missing(r.els, timeout, err)
+			}
 			return element{}, err
 		}
 		e, ok, err := s.match(r.els)
@@ -250,7 +280,7 @@ func (r *sequence) wait(ctx context.Context, s runStep) (element, error) {
 		}
 		select {
 		case <-wait.Done():
-			return element{}, fmt.Errorf("condition not met within %v: %w", timeout, wait.Err())
+			return element{}, s.missing(r.els, timeout, wait.Err())
 		case <-time.After(120 * time.Millisecond):
 			r.ready = false
 		}

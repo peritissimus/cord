@@ -26,7 +26,17 @@
       ({query:text(query),exact,index,timeout});
     const element = ref => Object.freeze({
       ref:text(ref),
-      tap:()=>send("click",{ref}),
+      tap:({expect,gone=false,timeout=5}={})=>{
+        if (expect === undefined) return send("click",{ref});
+        const want = {query:text(expect),exact:false,timeout};
+        // A result that already holds would prove nothing.
+        if (send("exists",want) !== gone)
+          throw new Error(`"${expect}" is already ${gone ? "gone" : "on screen"}, expect something the tap changes`);
+        send("click",{ref});
+        try { return send("wait",{...want,gone}); }
+        catch (e) { throw new Error(`uncertain: tapped once, but "${expect}" did not ${gone ? "go away" : "appear"}. Inspect, do not repeat the tap. ${e.message}`); }
+      },
+      longPress:()=>send("longPress",{ref}),
       read:()=>send("element",{ref}),
     });
     const editor = Object.freeze({
@@ -44,12 +54,21 @@
     return Object.freeze({
       app:info.app,session:info.session,editor,
       snapshot:({fresh=false}={})=>send("snapshot",{fresh}),
-      screenshot:()=>send("screenshot"),
+      screenshot:({size}={})=>send("screenshot",{size}),
       ref:element,
       find:(q,options)=>element(send("find",locator(q,options)).ref),
       exists:(q,options)=>send("exists",locator(q,options)),
       waitFor:(q,options={})=>send("wait",{...locator(q,options),gone:options.gone??false}),
       swipe:direction=>send("swipe",{direction}),
+      flick:(direction,{x,y}={})=>send("flick",{direction,x,y}),
+      collect:({pages=10,direction="up",images=false,size=600}={})=>
+        send("collect",{max:pages,direction,images,size}),
+      scrollTo:(q,{direction="up",max=8,exact=false,index}={})=>
+        element(send("scrollTo",{query:text(q),direction,max,exact,index}).ref),
+      tap:(x,y)=>send("tapAt",{x,y}),
+      longPress:(x,y)=>send("longPress",{x,y}),
+      key:key=>send("key",{key:text(key)}),
+      open:url=>send("open",{url:text(url)}),
       close:()=>send("close"),
     });
   }

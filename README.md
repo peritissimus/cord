@@ -399,7 +399,8 @@ changing account settings. End any batch before that action.
 
 | Tool | Function |
 |---|---|
-| `js` | Runs JavaScript with persistent app handles, element references and native text editing |
+| `js` | Runs JavaScript with persistent app handles, element references and native text editing. `collect` reads a long list in one call |
+| `app_notes` | Returns tested links and screen facts for an app, such as YouTube, Maps or X |
 | `run` | Runs up to 16 steps in one call, with local waits, optional intermediate screens and a final screen |
 | `set_text` | Replaces a focused field with exact Unicode text on either display and verifies the result |
 | `device_info` | Model, Android version, operator, network type and signal, battery and charge state, storage, screen state, app in front |

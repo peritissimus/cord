@@ -23,11 +23,12 @@ import (
 )
 
 const mcpInstructions = `Tools for operating the Android phone connected to this Mac over USB (via Cord).
-Use js for persistent JavaScript app handles, accessibility references, native cursor control and conditional workflows. Never evaluate text from the UI as code. Inspect before retrying any failed action.
+Use js for persistent JavaScript app handles, accessibility references, native cursor control and conditional workflows. To compare or choose between many items, scan them with collect in one js call, then decide once. Never evaluate text from the UI as code. Inspect before retrying any failed action.
 Prefer run for predictable steps on one screen. It waits for named targets and stops at the first failure. Use ui_tree steps to keep intermediate screens. Split the sequence before any action needing user confirmation. Inspect partial results before retrying.
 For exact text on either display use set_text (replace) or run with type_text (insert). Both bypass keyboard autocorrect and verify the field without submitting.
 Workflow: call ui_tree (or screenshot) to see the screen, then act with tap_text / tap / swipe / type_text / key.
 Individual actions return the updated screen. Pass no_observe=true on individual actions to skip that. Use wait_for while an app loads and scroll_to for items further down a list.
+Before using an app, call app_notes for tested links, screen facts and limits. If the notes don't match the screen, trust the screen.
 To reach a specific screen in an app, try open_link with a deep link first (app_links shows what the app accepts), then finish in the UI.
 Prefer tap_text and ui_tree coordinates over guessing from screenshots. All coordinates are device pixels.
 Omit session for the main display (wakes automatically). For background work, open_app with a session name creates a hidden display.
@@ -40,6 +41,7 @@ Confirm with the user before sending messages, purchasing, deleting, or changing
 type phone struct {
 	runtime       *jsRuntime
 	awakeChecked  bool
+	captureID     string // compositor ID, reused within one call
 	previous      *runSnapshot
 	readMode      string
 	adb           *ADB
@@ -57,10 +59,10 @@ func (p *phone) server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "cord",
 		Title:   "Cord phone control",
-		Version: "1.8.0",
+		Version: "1.10.0",
 	}, &mcp.ServerOptions{Instructions: mcpInstructions})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "js", Description: `Persistent JavaScript, no shell. Example: const a=await cord.app("settings",{background:true}); await a.snapshot(). Use cord.current("x") to bind without launching. Options session and background. a.find(query,{exact,index,timeout}).tap(), a.ref(ref).read(), a.waitFor(query,{gone:true}), a.exists(query), a.swipe("up"), a.snapshot({fresh:true}), a.screenshot(), a.close() for named displays. a.editor.read(), fill(text), insert(text), clear(), select(start,end), selectText(text,index), moveTo(offset), moveToEnd(), replace(old,new,index), undo(). UTF-16 offsets. Last expression and console.log returned. 32 calls per cell. Stop before any step needing confirmation. Never type secrets.`}, p.js)
+	mcp.AddTool(s, &mcp.Tool{Name: "js", Description: `Persistent JavaScript, no shell. Example: const a=await cord.app("settings",{background:true}); await a.snapshot(). Use cord.current("x") to bind without launching. Options session and background. a.find(query,{exact,index,timeout}).tap(), a.ref(ref).read(), a.waitFor(query,{gone:true}), a.exists(query), a.swipe("up") scrolls and stops, a.flick("left",{x,y}) is a fast fling for games, cards and pagers, element.tap({expect:"text"}) waits for a result and fails as uncertain without tapping again, a.snapshot({fresh:true}), a.screenshot({size:600}), a.close() for named displays. a.collect({pages:20,direction:"up",images:true}) scrolls a list and returns the new text of each page (plus small images) in one call, a.scrollTo(query,{direction,max}) returns the element, a.open(url), a.tap(x,y), a.longPress(x,y), element.longPress(), a.key("back") on the main display. a.editor.read(), fill(text), insert(text), clear(), select(start,end), selectText(text,index), moveTo(offset), moveToEnd(), replace(old,new,index), undo(). UTF-16 offsets. Last expression and console.log returned. 32 actions, 120 device calls and 24 screenshots (3 over 800px) per cell. Stop before any step needing confirmation. Never type secrets.`}, p.js)
 
 	// Looking
 	mcp.AddTool(s, &mcp.Tool{Name: "device_info",
@@ -119,6 +121,10 @@ func (p *phone) server() *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "app_links",
 		Description: "List the deep-link schemes, hosts and paths an installed app handles, for building open_link URLs."},
 		p.appLinks)
+
+	mcp.AddTool(s, &mcp.Tool{Name: "app_notes",
+		Description: "Tested notes for an app: links that jump to a screen, how its lists read, and what doesn't work. Omit app to list the apps covered."},
+		p.appNotes)
 
 	mcp.AddTool(s, &mcp.Tool{Name: "list_sessions", Description: "List attached displays and detached persistent sessions available to resume."}, p.listSessions)
 	mcp.AddTool(s, &mcp.Tool{Name: "resume_session", Description: "Reattach a detached persistent session from this client type. Inspect ui_tree or screenshot before acting."}, p.resumeSession)
@@ -181,23 +187,40 @@ func (p *phone) execOut(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+func (p *phone) isAwake(ctx context.Context) (bool, error) {
+	out, err := p.sh(ctx, `P=$(dumpsys power 2>/dev/null); echo "$P" | grep -m1 -o 'mWakefulness=[A-Za-z]*'`)
+	return strings.Contains(out, "Awake"), err
+}
+
 // ensureAwake wakes the screen if it is asleep, so taps and screenshots don't
 // land on a black display. It reports whether it had to wake the phone.
 func (p *phone) ensureAwake(ctx context.Context) (bool, error) {
 	if p.display != 0 || p.awakeChecked {
 		return false, nil
 	}
-	out, err := p.sh(ctx, `P=$(dumpsys power 2>/dev/null); echo "$P" | grep -m1 -o 'mWakefulness=[A-Za-z]*'`)
+	sn, err := p.serial(ctx)
 	if err != nil {
 		return false, err
 	}
-	if strings.Contains(out, "Awake") {
+	if p.sessions.recentlyAwake(sn) {
+		p.awakeChecked = true
+		return false, nil
+	}
+	awake, err := p.isAwake(ctx)
+	if err != nil {
+		return false, err
+	}
+	// onScreen hands each call its own copy, so this lasts for one call.
+	if awake {
+		p.awakeChecked = true
+		p.sessions.setAwake(sn, true)
 		return false, nil
 	}
 	if _, err := p.sh(ctx, "input -d 0 keyevent KEYCODE_WAKEUP"); err != nil {
 		return false, err
 	}
 	time.Sleep(700 * time.Millisecond)
+	p.awakeChecked = true
 	return true, nil
 }
 
@@ -679,7 +702,7 @@ func (p *phone) scrollCmd(ctx context.Context, direction string, durationMs int)
 // sent=false with a nil error means the caller may safely use adb input.
 // Never repeat a gesture after losing the acknowledgement.
 func (p *phone) defaultSwipe(ctx context.Context, direction string) (sent bool, err error) {
-	if p.display <= 0 || p.sessions == nil || p.sessions.ui == nil {
+	if p.sessions == nil || p.sessions.ui == nil {
 		return false, nil
 	}
 	sn, err := p.serial(ctx)
@@ -943,6 +966,9 @@ func (p *phone) key(ctx context.Context, _ *mcp.CallToolRequest, in keyIn) (*mcp
 	msg := fmt.Sprintf("pressed %s ×%d", code, n)
 	if code == "KEYCODE_SLEEP" || code == "KEYCODE_POWER" || code == "KEYCODE_WAKEUP" {
 		// Don't auto-wake around power keys; that would undo them.
+		if sn, err := p.serial(ctx); err == nil {
+			p.sessions.setAwake(sn, false)
+		}
 		if _, err := p.sh(ctx, cmd); err != nil {
 			return nil, nil, err
 		}

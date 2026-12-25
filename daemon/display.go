@@ -179,15 +179,18 @@ func captureID(out string, id int, native bool) (string, error) {
 }
 
 func (p *phone) capture(ctx context.Context) ([]byte, error) {
-	out, err := p.sh(ctx, `dumpsys SurfaceFlinger | grep -E '^ *Display [0-9]+ |layerFilter='`)
-	if err != nil {
-		return nil, err
+	if p.captureID == "" {
+		out, err := p.sh(ctx, `dumpsys SurfaceFlinger | grep -E '^ *Display [0-9]+ |layerFilter='`)
+		if err != nil {
+			return nil, err
+		}
+		id, err := captureID(out, p.display, p.owner != nil && p.owner.backend() == "native")
+		if err != nil {
+			return nil, err
+		}
+		p.captureID = id
 	}
-	id, err := captureID(out, p.display, p.owner != nil && p.owner.backend() == "native")
-	if err != nil {
-		return nil, err
-	}
-	return p.execOut(ctx, "screencap", "-d", id, "-p")
+	return p.execOut(ctx, "screencap", "-d", p.captureID, "-p")
 }
 
 var (

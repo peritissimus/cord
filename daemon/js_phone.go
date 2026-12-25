@@ -17,6 +17,10 @@ type jsCommand struct {
 	Start, End, Index                               *int
 	Text                                            *string
 	Timeout                                         float64
+	URL, Key                                        string
+	X, Y                                            *int
+	Max, Size                                       int
+	Images                                          bool
 }
 
 type appBinding struct {
@@ -34,6 +38,9 @@ type jsCell struct {
 	targets map[string]*sequence
 	images  []mcp.Content
 	calls   int
+	actions int
+	large   int
+	halted  error // a scan returned partial results, no more device calls
 }
 
 func (c *jsCell) release() {
@@ -119,6 +126,11 @@ func (c *jsCell) bind(cmd jsCommand) (any, error) {
 	}
 	if len(c.apps) >= 64 {
 		return nil, errors.New("app handle limit, reset the runtime")
+	}
+	if cmd.Op == "app" {
+		if err := c.charge(); err != nil {
+			return nil, err
+		}
 	}
 	b := &appBinding{session: session, pkg: name}
 	r, created, err := c.target(b, cmd.Op == "app")
@@ -222,15 +234,41 @@ func (c *jsCell) command(cmd jsCommand) (any, error) {
 				return nil, err
 			}
 		}
+		if cmd.Op != "read" {
+			if err := c.charge(); err != nil {
+				return nil, err
+			}
+		}
 		return r.edit(c.ctx, &b.history, cmd)
 	case "swipe":
-		r.verifiedField = nil
-		r.ready = false
-		step := runStep{Op: "swipe", Direction: cmd.Direction}
+		return nil, c.scroll(r, b, cmd.Direction)
+	case "flick":
+		return nil, c.flick(r, b, cmd)
+	case "collect":
+		return c.collect(r, b, cmd)
+	case "scrollTo":
+		return c.scrollTo(r, b, cmd)
+	case "tapAt", "key", "open":
+		step := runStep{Op: "tap", X: cmd.X, Y: cmd.Y}
+		switch cmd.Op {
+		case "key":
+			step = runStep{Op: "key", Key: cmd.Key}
+		case "open":
+			step = runStep{Op: "open_link", URL: strings.TrimSpace(cmd.URL)}
+		}
 		if err := step.validate(0, b.pkg, b.session != ""); err != nil {
 			return nil, err
 		}
-		b.history = editorHistory{}
+		if cmd.Op == "tapAt" {
+			if err := c.touchable(r); err != nil {
+				return nil, err
+			}
+		}
+		if err := c.charge(); err != nil {
+			return nil, err
+		}
+		b.history, r.verifiedField = editorHistory{}, nil
+		r.ready = false
 		return nil, r.execute(c.ctx, step)
 	case "find", "wait", "exists":
 		step := runStep{Op: "wait_for", Query: cmd.Query, Exact: cmd.Exact, Gone: cmd.Gone, TimeoutS: cmd.Timeout}
@@ -263,7 +301,7 @@ func (c *jsCell) command(cmd jsCommand) (any, error) {
 			return nil, errors.New("element has no usable reference")
 		}
 		return describeElement(cmd.Handle, e), nil
-	case "snapshot", "click", "element", "screenshot":
+	case "snapshot", "click", "element", "screenshot", "longPress":
 		if cmd.Op != "click" || cmd.Fresh {
 			r.ready = false
 		}
@@ -278,14 +316,9 @@ func (c *jsCell) command(cmd jsCommand) (any, error) {
 	}
 	switch cmd.Op {
 	case "screenshot":
-		if len(c.images) >= 3 {
-			return nil, errors.New("limit of three screenshots per cell")
-		}
-		shot, _, err := r.phone.screenshot(c.ctx, nil, screenshotIn{})
-		if err != nil {
+		if err := c.shoot(c.ctx, r, cmd.Size, ""); err != nil {
 			return nil, err
 		}
-		c.images = append(c.images, shot.Content...)
 		return "screenshot attached", nil
 	case "snapshot":
 		rows := make([]map[string]any, 0, len(r.els))
@@ -296,16 +329,33 @@ func (c *jsCell) command(cmd jsCommand) (any, error) {
 		}
 		return map[string]any{"app": b.pkg, "session": b.session, "elements": rows}, nil
 	}
-	e, err := resolveRef(cmd.Handle, cmd.Ref, r.els)
-	if err != nil {
+	var e element
+	if cmd.Op == "longPress" && cmd.Ref == "" {
+		if cmd.X == nil || cmd.Y == nil || *cmd.X < 0 || *cmd.Y < 0 {
+			return nil, errors.New("longPress requires nonnegative x and y")
+		}
+		e.X, e.Y = *cmd.X, *cmd.Y
+	} else if e, err = resolveRef(cmd.Handle, cmd.Ref, r.els); err != nil {
 		return nil, err
 	}
 	if cmd.Op == "element" {
 		return describeElement(cmd.Handle, e), nil
 	}
+	if cmd.Op == "longPress" {
+		if err := c.touchable(r); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.charge(); err != nil {
+		return nil, err
+	}
 	r.ready, r.mode = false, "after"
 	r.verifiedField = nil
 	b.history = editorHistory{}
+	if cmd.Op == "longPress" {
+		_, _, err = r.phone.longPress(c.ctx, nil, longPressIn{X: e.X, Y: e.Y, NoObserve: true})
+		return nil, err
+	}
 	_, err = r.native(c.ctx, uiRequest{Op: "click", Value: e.NodeKey})
 	return nil, err
 }
