@@ -135,12 +135,14 @@ func firstDevice(ctx context.Context, a *ADB) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, d := range devs {
-		if d.State == "device" {
-			return d.Serial, nil
-		}
+	chosen, err := a.defaultSerial()
+	if err != nil {
+		return "", err
 	}
-	return "", errors.New("no phone connected over adb")
+	if d, _ := tetherPhone(devs, chosen, ""); d != nil {
+		return d.Serial, nil
+	}
+	return "", errors.New("no phone connected over adb with a USB cable")
 }
 
 // The USB tests use an adb forward to a netcat on the phone: the same path

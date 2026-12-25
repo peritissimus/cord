@@ -192,15 +192,18 @@ read -r dex; echo CORD_UI_1; n=0
 while read -r line; do
   n=$((n+1)); id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   pkg=com.test; test $n -le ${SLOW} && pkg=com.other
+  if test $n = 1 && test ${MODE} = launch; then echo "{\"id\":$id,\"display\":0,\"error\":\"IllegalStateException\"}"; continue; fi
   echo "{\"id\":$id,\"display\":0,\"root\":{\"Pkg\":\"$pkg\"}}"
 done`
 	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	defer func(d time.Duration) { launchWait = d }(launchWait)
+	launchWait = 700 * time.Millisecond
 	read := func(slow, mode string) error {
 		ui := &uiBridge{}
 		defer ui.shutdown()
-		p := &phone{adb: &ADB{path: path, env: []string{"LOG=" + log, "SLOW=" + slow, "PATH=/bin:/usr/bin"}},
+		p := &phone{adb: &ADB{path: path, env: []string{"LOG=" + log, "SLOW=" + slow, "MODE=" + mode, "PATH=/bin:/usr/bin"}},
 			boundSerial: "s", sessions: &sessionPool{ui: ui}}
 		return (&sequence{phone: p, app: "com.test", mode: mode}).read(t.Context())
 	}
@@ -225,5 +228,35 @@ func TestMissingTargetIsNamed(t *testing.T) {
 	s.Query = "Portrait"
 	if got := s.missing(els, time.Second, context.DeadlineExceeded).Error(); strings.Contains(got, "longer label") {
 		t.Fatal(got)
+	}
+}
+
+func TestLabelsDropHiddenMarks(t *testing.T) {
+	els, _, err := elements([]uiNode{{Text: "\u200e\u200fMenu\u202c", Desc: "\u200eMenu", Bounds: "[0,0][10,10]"}, {Text: "क्\u200dष", Bounds: "[0,0][10,10]"}})
+	if err != nil || els[0].Label != "Menu" || els[1].Label != "क्\u200dष" {
+		t.Fatalf("%v %v", els, err)
+	}
+}
+
+func TestActiveAppsAndroid12(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "adb")
+	script := `#!/bin/sh
+echo 'Display #0 (activities from top to bottom):
+    mResumedActivity: ActivityRecord{a u0 com.front/.Main t1}
+    mResumedActivity: ActivityRecord{b u0 com.behind/.Main t2}
+Display #4 (activities from top to bottom):
+    mResumedActivity: ActivityRecord{c u0 com.hidden/.Main t3}
+  ResumedActivity: ActivityRecord{a u0 com.front/.Main t1}'
+`
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := &phone{adb: &ADB{path: path, env: []string{"PATH=/bin:/usr/bin"}}, boundSerial: "s"}
+	got, err := p.activeApps(t.Context())
+	if err != nil || got[0] != "com.front" || got[4] != "com.hidden" {
+		t.Fatal(got, err)
+	}
+	if strings.Join(captureArgs("main"), " ") != "screencap -p" {
+		t.Fatal("main display capture")
 	}
 }

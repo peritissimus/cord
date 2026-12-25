@@ -21,6 +21,9 @@ type ADB struct {
 	path string
 	cred *syscall.Credential
 	env  []string
+
+	known    handsets
+	bookPath string // phone keys and the default, see phoneBook
 }
 
 func newADB(username string) (*ADB, error) {
@@ -38,6 +41,7 @@ func newADB(username string) (*ADB, error) {
 			a.cred = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
 		}
 	}
+	a.bookPath = filepath.Join(home, "Library", "Application Support", "Cord", "phones.json")
 	a.env = []string{
 		"HOME=" + home,
 		"USER=" + username,
@@ -87,6 +91,8 @@ type device struct {
 	Serial string
 	State  string // device, unauthorized, offline, ...
 	Model  string
+
+	Transport string // new for each connection
 }
 
 func (a *ADB) devices(ctx context.Context) ([]device, error) {
@@ -105,6 +111,8 @@ func (a *ADB) devices(ctx context.Context) ([]device, error) {
 		for _, kv := range f[2:] {
 			if m, ok := strings.CutPrefix(kv, "model:"); ok {
 				d.Model = m
+			} else if id, ok := strings.CutPrefix(kv, "transport_id:"); ok {
+				d.Transport = id
 			}
 		}
 		devs = append(devs, d)

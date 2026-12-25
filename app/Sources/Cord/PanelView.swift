@@ -461,7 +461,7 @@ struct PanelView: View {
                 .disabled(!model.daemonReachable || status.state == .paused || status.state == .capped)
             FooterButton(title: mirror.running ? "Stop" : "Mirror",
                          systemImage: mirror.running ? "stop.fill" : "rectangle.on.rectangle") {
-                mirror.toggle(device: status.device)
+                mirror.toggle(device: status.device, serial: status.serial)
             }
             .disabled(!mirror.running && !phonePresent)
             .help("Show and control the phone in a window")

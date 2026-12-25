@@ -163,7 +163,13 @@ func (p *phone) renderRun(els []element, app string, in runIn) string {
 	return fmt.Sprintf("app: %s (changes, %d previous rows removed)\n%s", app, removed, added.String())
 }
 
-const launchWait = 3 * time.Second
+// A first launch on a slow phone can show the previous app for several seconds.
+var launchWait = 8 * time.Second
+
+// Between two screens there can be no window at all. Reads are safe to repeat.
+func noWindow(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "IllegalStateException")
+}
 
 type sequence struct {
 	verifiedField *fieldState // last confirmed value in this cell, checked on the device before every write
@@ -186,7 +192,12 @@ func (r *sequence) read(ctx context.Context) error {
 	r.phone.readMode = r.mode
 	els, pkg, err := r.phone.dumpUI(ctx)
 	// The previous app can stay in front for a moment after a launch.
-	for end := time.Now().Add(launchWait); err == nil && r.mode == "launch" && r.app != "" && pkg != r.app && time.Now().Before(end); {
+	launching := r.mode == "launch" && r.app != ""
+	limit := min(launchWait, 3*time.Second)
+	if launching {
+		limit = launchWait
+	}
+	for end := time.Now().Add(limit); (noWindow(err) || launching && err == nil && pkg != r.app) && time.Now().Before(end); {
 		select {
 		case <-ctx.Done():
 			err = ctx.Err()
@@ -298,7 +309,7 @@ func (r *sequence) execute(ctx context.Context, s runStep) error {
 			_, _, err = p.openLink(ctx, nil, openLinkIn{URL: s.URL, App: r.app, NoObserve: true})
 		}
 		if err != nil {
-			return fmt.Errorf("could not confirm launch of %s", r.app)
+			return fmt.Errorf("could not confirm launch of %s: %w", r.app, err)
 		}
 		r.mode = "launch"
 		return nil

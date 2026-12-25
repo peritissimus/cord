@@ -87,10 +87,16 @@ func (p *phone) recoverDisplay(ctx context.Context, d *displaySession) {
 			_ = d.manual.Process.Kill()
 		}
 		s.mu.Unlock()
-		if state, err := p.adb.run(ctx, 5*time.Second, "-s", d.serial, "get-state"); err != nil || state != "device" {
-			continue
+		sn := d.serial
+		if state, err := p.adb.run(ctx, 5*time.Second, "-s", sn, "get-state"); err != nil || state != "device" {
+			// The same phone can come back on another port or on the cable.
+			h, err := p.adb.resolve(ctx, d.phone())
+			if err != nil || h.ID != d.phone() {
+				continue
+			}
+			sn = h.Serial
 		}
-		next, err := p.startDisplay(ctx, d.serial)
+		next, err := p.startDisplay(ctx, sn)
 		if err != nil {
 			continue
 		}
@@ -101,7 +107,7 @@ func (p *phone) recoverDisplay(ctx context.Context, d *displaySession) {
 			continue
 		}
 		next.key, next.name, next.agent, next.client, next.persistent = d.key, d.name, d.agent, d.client, d.persistent
-		next.lastApp = d.lastApp
+		next.phoneID, next.lastApp = d.phoneID, d.lastApp
 		next.needsReview = true
 		next.busy.Lock()
 		err = p.monitor(next.name, next)
@@ -117,7 +123,7 @@ func (p *phone) recoverDisplay(ctx context.Context, d *displaySession) {
 		d.busy.Unlock()
 		s.mu.Unlock()
 		if pkgRE.MatchString(next.lastApp) {
-			target := &phone{adb: p.adb, sessions: s, display: next.id, boundSerial: next.serial, owner: next}
+			target := &phone{adb: p.adb, sessions: s, display: next.id, phoneID: next.phone(), boundSerial: next.serial, owner: next}
 			retry, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			_, _, err = target.openApp(retry, nil, openAppIn{App: next.lastApp, NoObserve: true})
 			cancel()

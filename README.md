@@ -188,7 +188,7 @@ The phone copy of sing-box is at `/data/local/tmp/sing-box`. At the first connec
 | `cordd` ([daemon/](daemon)) | root, LaunchDaemon | Go program. It finds the phone through adb, copies the proxy, and sets up the forward, the TUN and the network service. It checks them continuously. It removes all of them when you disconnect the phone or when a part fails. |
 | `Cord.app` ([app/](app)) | user, LaunchAgent | SwiftUI menu bar app. It shows the status, the speed with a traffic chart, the signal and network type, the data used against your plan, and warnings. It has Pause/Resume, Reconnect, Mirror and setup hints. |
 | `cordd mcp` ([daemon/mcp.go](daemon/mcp.go)) | user, stdio | MCP server. An AI agent uses it to see and operate the phone through the same adb connection. |
-| Status API | — | `GET http://127.0.0.1:9091/status` (with `phone`, `usage`, `warnings`, `uplink`, `prefer_wifi` and `link`), `GET`/`POST /usage`, `POST /usage/override`, `GET`/`POST /prefs`, `POST /pause`, `/resume`, `/restart`. |
+| Status API | — | `GET http://127.0.0.1:9091/status` (with `serial`, `phone`, `usage`, `warnings`, `uplink`, `prefer_wifi` and `link`), `GET`/`POST /usage`, `POST /usage/override`, `GET`/`POST /prefs`, `POST /pause`, `/resume`, `/restart`. |
 | Dashboard | — | sing-box Clash API UI at <http://127.0.0.1:9090/ui/>. It shows each live connection. |
 
 `cordd` runs `adb` as your user, so it uses your `~/.android` keys. The binaries are in `/usr/local/lib/cord` and root owns them. Thus no file in your home folder runs as root.
@@ -403,6 +403,7 @@ changing account settings. End any batch before that action.
 | `app_notes` | Returns tested links and screen facts for an app, such as YouTube, Maps or X |
 | `run` | Runs up to 16 steps in one call, with local waits, optional intermediate screens and a final screen |
 | `set_text` | Replaces a focused field with exact Unicode text on either display and verifies the result |
+| `list_phones` | The phones, with key, model, serial and connection, and which one is the default |
 | `device_info` | Model, Android version, operator, network type and signal, battery and charge state, storage, screen state, app in front |
 | `ui_tree` | Elements on the screen with labels, ids and tap centers. It costs less and is more accurate than a screenshot. Optional `filter` |
 | `screenshot` | The screen as a smaller JPEG, with the factor that changes image pixels to device pixels |
@@ -418,6 +419,30 @@ changing account settings. End any batch before that action.
 | `open_link`, `app_links` | Opens a URL or deep link as a VIEW intent, optionally in a specified app. Example: `https://blinkit.com/s/?q=milk` opens the Blinkit search results. Lists the schemes, hosts and paths that an app accepts |
 
 Individual action tools accept `no_observe: true` to skip the returned screen. All coordinates are device pixels.
+
+### Use several phones
+
+Connect each phone by USB, or by Wi-Fi with `adb connect`. Cord gives each phone a short key from its maker, such as `realme`, `samsung` or `samsung-2`. The key does not change when the phone gets a new port or a different cable. One phone is the default.
+
+```bash
+build/cordd phones                  # list the phones and their keys
+build/cordd phones default realme   # change the default
+```
+
+The first phone that you connect alone becomes the default. The tools, Mirror and the internet for the Mac use the default phone. To use a different phone in a tool, pass its key:
+
+```json
+{"phone": "samsung", "query": "Battery"}
+```
+
+- If the phone is not ready, the tool stops and lists the connected phones. Cord does not use a different one.
+- A named session stays on the phone where you opened it. Later calls need only `session`.
+- A phone on USB and Wi-Fi at the same time is one phone. Cord uses the cable.
+- Two agents can use the main screens of two phones at the same time.
+- In `js`, use `cord.app("settings", {phone: "samsung"})`. One script can use more than one phone.
+- The internet for the Mac needs the default phone on a USB cable. A phone on Wi-Fi does not help when the Wi-Fi stops.
+
+Cord keeps the list in `~/Library/Application Support/Cord/phones.json`.
 
 ### Keep an app open between JavaScript calls
 
@@ -577,7 +602,7 @@ Start a **new chat** and repeat the [connection check](#instructions-for-ai-agen
 - The data counter counts only traffic through Cord. The carrier also counts the data that the phone uses itself. Thus set the allowance a little below your plan.
 - On the main screen, standalone `type_text` supports ASCII only. Use `set_text` for Unicode text in a focused editable field.
 - `screenshot` and `ui_tree` cannot see screens that block capture (banking apps, PIN entry).
-- Tested with a Realme RMX3241 (Android 13) and macOS on Apple silicon.
+- Tested with a Realme RMX3241 (Android 13) and macOS on Apple silicon. Reading the screen, screenshots and app lists were also tested on a Samsung SM-M315F (Android 12) over Wi-Fi.
 
 ## Roadmap
 

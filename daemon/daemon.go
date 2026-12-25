@@ -31,6 +31,7 @@ type Status struct {
 	State       string      `json:"state"` // waiting, unauthorized, tethering_mode, starting, connected, standby, paused, capped, error
 	Message     string      `json:"message"`
 	Device      string      `json:"device,omitempty"`
+	Serial      string      `json:"serial,omitempty"` // of the phone used for internet
 	Since       time.Time   `json:"since"`
 	UpTotal     int64       `json:"up_total"`
 	DownTotal   int64       `json:"down_total"`
@@ -84,7 +85,8 @@ type daemon struct {
 	polling    bool
 	fullSince  *time.Time
 
-	prefs  Prefs // guarded by mu
+	prefs  Prefs  // guarded by mu
+	last   string // serial of the phone used last, guarded by mu
 	uplink *uplinkMonitor
 	link   linkHealth
 }
@@ -233,6 +235,17 @@ func (d *daemon) step(ctx context.Context) {
 		return
 	}
 	own, uplink := d.useOwnNetwork()
+	chosen, err := d.adb.defaultSerial()
+	if err != nil {
+		if d.sess != nil {
+			d.teardown(ctx)
+		}
+		d.set("error", err.Error(), "")
+		return
+	}
+	if s := d.sess; s != nil && chosen != "" && s.serial != chosen {
+		d.teardown(ctx) // the default changed
+	}
 
 	if s := d.sess; s != nil {
 		present := false
@@ -303,18 +316,12 @@ func (d *daemon) step(ctx context.Context) {
 	if time.Now().Before(d.retryAfter) {
 		return
 	}
-	var ready *device
-	unauthorized := false
-	for i, dv := range devs {
-		switch dv.State {
-		case "device":
-			if ready == nil {
-				ready = &devs[i]
-			}
-		case "unauthorized":
-			unauthorized = true
-		}
+	d.mu.Lock()
+	ready, unauthorized := tetherPhone(devs, chosen, d.last)
+	if ready != nil {
+		d.last = ready.Serial
 	}
+	d.mu.Unlock()
 	switch {
 	case ready != nil:
 		name := ready.Model
@@ -341,6 +348,10 @@ func (d *daemon) step(ctx context.Context) {
 		d.set("unauthorized", "Tap “Allow USB debugging” on the phone", "")
 	case rndisPhonePresent(ctx):
 		d.set("tethering_mode", "Phone is in USB tethering mode; set USB to File transfer", "")
+	case chosen != "" && len(devs) > 0:
+		d.set("waiting", "Waiting for the default phone, "+d.adb.label(chosen)+", on a USB cable", "")
+	case len(devs) > 0:
+		d.set("waiting", "Connect the phone with a USB cable", "")
 	default:
 		d.set("waiting", "Waiting for phone", "")
 	}
@@ -572,13 +583,16 @@ func (d *daemon) serveAPI() {
 		d.usage.roll(now)
 		u := d.usage
 		st := d.st
-		prefs := d.prefs
+		prefs, last := d.prefs, d.last
 		d.mu.Unlock()
 		st.Usage = &u
 		st.Warnings = warnings(st.Phone, &u, now)
 		up := d.uplink.get()
 		st.Uplink = &up
 		st.PreferWifi = prefs.PreferWifi
+		if st.Device != "" {
+			st.Serial = last
+		}
 		if st.State == "connected" {
 			lh := d.link.snapshot()
 			st.Link = &lh

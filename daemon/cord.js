@@ -15,12 +15,13 @@
   };
   function app(name, options = {}, open = true) {
     if (!options || typeof options !== "object" || Array.isArray(options) ||
-        Object.keys(options).some(k => k !== "session" && k !== "background"))
-      throw new TypeError("Expected options {session, background}");
-    const {session = "", background = false} = options;
+        Object.keys(options).some(k => k !== "session" && k !== "background" && k !== "phone"))
+      throw new TypeError("Expected options {session, background, phone}");
+    const {session = "", background = false, phone = ""} = options;
     if ("session" in options && !text(session).trim()) throw new TypeError("Expected a session name");
+    if ("phone" in options && !text(phone).trim()) throw new TypeError("Expected a phone from list_phones");
     if (typeof background !== "boolean") throw new TypeError("background must be boolean");
-    const info = call({op:open?"app":"current",app:text(name),session:text(session),background});
+    const info = call({op:open?"app":"current",app:text(name),session:text(session),background,phone:text(phone)});
     const send = (op,args={}) => call({...args,op,handle:info.handle});
     const locator = (query, {exact=false,index,timeout=5}={}) =>
       ({query:text(query),exact,index,timeout});
@@ -52,7 +53,7 @@
       undo:()=>send("undo"),
     });
     return Object.freeze({
-      app:info.app,session:info.session,editor,
+      app:info.app,session:info.session,phone:info.phone,editor,
       snapshot:({fresh=false}={})=>send("snapshot",{fresh}),
       screenshot:({size}={})=>send("screenshot",{size}),
       ref:element,

@@ -62,7 +62,7 @@ fi
 echo "Phone"
 adb=$(command -v adb || { [ -x /opt/homebrew/bin/adb ] && echo /opt/homebrew/bin/adb; } || echo /usr/local/lib/cord/scrcpy/adb)
 if [ -x "$adb" ]; then
-  state=$("$adb" devices 2>/dev/null | awk 'NR>1 && $2 {print $2; exit}')
+  state=$("$adb" devices 2>/dev/null | awk 'NR>1 && $2 {if ($2=="device") n++; else if (!s) s=$2} END {print n ? "device" : s}')
   case "$state" in
     device) ok "phone" "connected and authorised" ;;
     unauthorized) bad "phone" "unlock it and accept \"Allow USB debugging\"" ;;

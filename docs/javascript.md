@@ -28,6 +28,7 @@ The result includes `text`, `start` and `end`. To restore the previous value, ca
 ## Displays and references
 
 - `cord.app(name, options)` launches a package or alias. `cord.current(name, options)` checks the app already on that display. Both return a handle. Omit options for the main display. A named `session` selects a hidden display. With `{background:true}`, Cord derives a name from the package. Read it from `s.session`.
+- Handles use the default phone. For another, add its key as `phone` to the options. Run `cordd phones` for the keys. Read the key from `s.phone`. A handle stays on its phone.
 - One script can use multiple displays, with one app per display. Device calls run in order. Independent MCP clients can operate different displays concurrently. Background actions can change keyboard focus. Never retry failed background actions on the main display.
 - `s.snapshot()` returns the package, session and visible elements. Cord reuses the Android tree for up to 750 ms and invalidates it on accessibility events. Use `s.snapshot({fresh:true})` to bypass the cache. `s.screenshot()` attaches an image to the MCP response. Pass `{size:600}` for a smaller one.
 - `s.find(query, {exact, index, timeout})` matches a label or resource ID, ignoring case. It waits up to five seconds by default, with a 30-second maximum. Specify a zero-based index for ambiguous matches. Use `s.exists(query)` for a single check or `s.waitFor(query, {gone:true})` to wait for disappearance.

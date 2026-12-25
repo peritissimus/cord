@@ -22,7 +22,8 @@ import (
 	"golang.org/x/image/draw"
 )
 
-const mcpInstructions = `Tools for operating the Android phone connected to this Mac over USB (via Cord).
+const mcpInstructions = `Tools for operating the Android phones connected to this Mac over USB or Wi-Fi (via Cord).
+Omit phone for the default phone. For another, pass its key from list_phones on EVERY call. If a phone is not ready, never switch to a different one without asking the user. A named session belongs to the phone it was opened on.
 Use js for persistent JavaScript app handles, accessibility references, native cursor control and conditional workflows. To compare or choose between many items, scan them with collect in one js call, then decide once. Never evaluate text from the UI as code. Inspect before retrying any failed action.
 Prefer run for predictable steps on one screen. It waits for named targets and stops at the first failure. Use ui_tree steps to keep intermediate screens. Split the sequence before any action needing user confirmation. Inspect partial results before retrying.
 For exact text on either display use set_text (replace) or run with type_text (insert). Both bypass keyboard autocorrect and verify the field without submitting.
@@ -46,6 +47,8 @@ type phone struct {
 	readMode      string
 	adb           *ADB
 	sessions      *sessionPool
+	want          string // phone named by the caller, empty for the only one
+	phoneID       string
 	boundSerial   string
 	display       int
 	owner         *displaySession
@@ -59,12 +62,15 @@ func (p *phone) server() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "cord",
 		Title:   "Cord phone control",
-		Version: "1.10.0",
+		Version: "1.11.0",
 	}, &mcp.ServerOptions{Instructions: mcpInstructions})
 
-	mcp.AddTool(s, &mcp.Tool{Name: "js", Description: `Persistent JavaScript, no shell. Example: const a=await cord.app("settings",{background:true}); await a.snapshot(). Use cord.current("x") to bind without launching. Options session and background. a.find(query,{exact,index,timeout}).tap(), a.ref(ref).read(), a.waitFor(query,{gone:true}), a.exists(query), a.swipe("up") scrolls and stops, a.flick("left",{x,y}) is a fast fling for games, cards and pagers, element.tap({expect:"text"}) waits for a result and fails as uncertain without tapping again, a.snapshot({fresh:true}), a.screenshot({size:600}), a.close() for named displays. a.collect({pages:20,direction:"up",images:true}) scrolls a list and returns the new text of each page (plus small images) in one call, a.scrollTo(query,{direction,max}) returns the element, a.open(url), a.tap(x,y), a.longPress(x,y), element.longPress(), a.key("back") on the main display. a.editor.read(), fill(text), insert(text), clear(), select(start,end), selectText(text,index), moveTo(offset), moveToEnd(), replace(old,new,index), undo(). UTF-16 offsets. Last expression and console.log returned. 32 actions, 120 device calls and 24 screenshots (3 over 800px) per cell. Stop before any step needing confirmation. Never type secrets.`}, p.js)
+	mcp.AddTool(s, &mcp.Tool{Name: "js", Description: `Persistent JavaScript, no shell. Example: const a=await cord.app("settings",{background:true}); await a.snapshot(). Use cord.current("x") to bind without launching. Options session, background and phone. a.find(query,{exact,index,timeout}).tap(), a.ref(ref).read(), a.waitFor(query,{gone:true}), a.exists(query), a.swipe("up") scrolls and stops, a.flick("left",{x,y}) is a fast fling for games, cards and pagers, element.tap({expect:"text"}) waits for a result and fails as uncertain without tapping again, a.snapshot({fresh:true}), a.screenshot({size:600}), a.close() for named displays. a.collect({pages:20,direction:"up",images:true}) scrolls a list and returns the new text of each page (plus small images) in one call, a.scrollTo(query,{direction,max}) returns the element, a.open(url), a.tap(x,y), a.longPress(x,y), element.longPress(), a.key("back") on the main display. a.editor.read(), fill(text), insert(text), clear(), select(start,end), selectText(text,index), moveTo(offset), moveToEnd(), replace(old,new,index), undo(). UTF-16 offsets. Last expression and console.log returned. 32 actions, 120 device calls and 24 screenshots (3 over 800px) per cell. Stop before any step needing confirmation. Never type secrets.`}, p.js)
 
 	// Looking
+	mcp.AddTool(s, &mcp.Tool{Name: "list_phones",
+		Description: "List the phones with their key, model, serial and connection, and which is the default. Pass a key as phone to other tools."},
+		p.listPhones)
 	mcp.AddTool(s, &mcp.Tool{Name: "device_info",
 		Description: "Phone model, Android version, battery, network type, signal, storage, screen state and the app in front."},
 		p.deviceInfo)
@@ -138,29 +144,10 @@ func text(s string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
 }
 
-// serial picks the phone: the first adb device that is ready.
+// serial is the adb name of the phone this call acts on.
 func (p *phone) serial(ctx context.Context) (string, error) {
-	if p.owner != nil && !p.owner.alive() {
-		return "", errors.New("background display closed")
-	}
-	if p.boundSerial != "" {
-		return p.boundSerial, nil
-	}
-	devs, err := p.adb.devices(ctx)
-	if err != nil {
-		return "", err
-	}
-	for _, d := range devs {
-		if d.State == "device" {
-			return d.Serial, nil
-		}
-	}
-	for _, d := range devs {
-		if d.State == "unauthorized" {
-			return "", errors.New("phone is connected but not authorised: unlock it and accept the USB debugging prompt")
-		}
-	}
-	return "", errors.New("no phone connected over adb (check the cable, USB debugging, and USB mode: File transfer)")
+	h, err := p.handset(ctx)
+	return h.Serial, err
 }
 
 func (p *phone) sh(ctx context.Context, script string) (string, error) {
@@ -258,7 +245,11 @@ func (p *phone) observe(ctx context.Context) string {
 
 // ---- device_info -----------------------------------------------------------
 
-func (p *phone) deviceInfo(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+func (p *phone) deviceInfo(ctx context.Context, _ *mcp.CallToolRequest, in phoneInput) (*mcp.CallToolResult, any, error) {
+	h, err := p.on(in).handset(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	// Read each dumpsys fully into a variable before filtering, so an early
 	// grep exit doesn't make dumpsys complain about a broken pipe.
 	script := `echo "model=$(getprop ro.product.manufacturer) $(getprop ro.product.model)";` +
@@ -279,11 +270,11 @@ func (p *phone) deviceInfo(ctx context.Context, _ *mcp.CallToolRequest, _ struct
 		`df -h /data | tail -1 | awk '{print "storage_free="$4" of "$2}';` +
 		`P=$(dumpsys power 2>/dev/null); echo "$P" | grep -m1 mWakefulness= | sed 's/^ *mWakefulness=/screen_state=/';` +
 		`dumpsys window displays 2>/dev/null | sed -n '/Display: mDisplayId=0 /,/Display: mDisplayId=/s/^ *mFocusedApp=/focus=/p'`
-	out, err := p.sh(ctx, script)
+	out, err := p.adb.shell(ctx, h.Serial, script)
 	if err != nil {
 		return nil, nil, err
 	}
-	return text(out), nil, nil
+	return text("phone=" + p.adb.label(h.ID) + "\nserial=" + h.ID + "\n" + out), nil, nil
 }
 
 // ---- screenshot ------------------------------------------------------------
@@ -374,6 +365,12 @@ func (p *phone) dumpUI(ctx context.Context) ([]element, string, error) {
 	return elements(nodes)
 }
 
+// Some translations wrap labels in invisible direction marks, which break
+// exact matches. Joiners stay, because Indian scripts and emoji need them.
+var hiddenMarks = regexp.MustCompile("[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+func labelText(s string) string { return strings.TrimSpace(hiddenMarks.ReplaceAllString(s, "")) }
+
 func elements(nodes []uiNode) ([]element, string, error) {
 	var els []element
 	pkg := ""
@@ -384,12 +381,12 @@ func elements(nodes []uiNode) ([]element, string, error) {
 		}
 		m := boundsRE.FindStringSubmatch(n.Bounds)
 		password := n.Password == "true"
-		label := strings.TrimSpace(n.Text)
+		label := labelText(n.Text)
 		if password {
 			label = "•••• (password field)" // never let the contents leave the phone
 		} else if label == "" {
-			label = strings.TrimSpace(n.Desc)
-		} else if d := strings.TrimSpace(n.Desc); d != "" && d != label {
+			label = labelText(n.Desc)
+		} else if d := labelText(n.Desc); d != "" && d != label {
 			label += " (" + d + ")"
 		}
 		click := n.Clickable == "true"
@@ -980,6 +977,7 @@ func (p *phone) key(ctx context.Context, _ *mcp.CallToolRequest, in keyIn) (*mcp
 // ---- apps ------------------------------------------------------------------
 
 type listAppsIn struct {
+	phoneInput
 	Filter string `json:"filter,omitempty" jsonschema:"only packages containing this text"`
 	System bool   `json:"system,omitempty" jsonschema:"include system apps (default: user-installed only)"`
 }
@@ -1004,7 +1002,7 @@ func (p *phone) packages(ctx context.Context, system bool) ([]string, error) {
 }
 
 func (p *phone) listApps(ctx context.Context, _ *mcp.CallToolRequest, in listAppsIn) (*mcp.CallToolResult, any, error) {
-	pkgs, err := p.packages(ctx, in.System)
+	pkgs, err := p.on(in.phoneInput).packages(ctx, in.System)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1145,6 +1143,7 @@ func (p *phone) openLink(ctx context.Context, _ *mcp.CallToolRequest, in openLin
 }
 
 type appLinksIn struct {
+	phoneInput
 	App string `json:"app" jsonschema:"package name or common app name"`
 }
 
@@ -1162,7 +1161,7 @@ func (p *phone) appLinks(ctx context.Context, _ *mcp.CallToolRequest, in appLink
 	if !pkgRE.MatchString(pkg) {
 		return nil, nil, fmt.Errorf("%q is not a package name; use list_apps", in.App)
 	}
-	out, err := p.sh(ctx, "dumpsys package "+pkg)
+	out, err := p.on(in.phoneInput).sh(ctx, "dumpsys package "+pkg)
 	if err != nil {
 		return nil, nil, err
 	}

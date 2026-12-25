@@ -84,7 +84,7 @@ func (p *phone) displayNodes(ctx context.Context) ([]uiNode, error) {
 			return nil, err
 		}
 	}
-	lock, err := phoneLock(ctx, "ui")
+	lock, err := p.lock(ctx, "ui")
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +137,15 @@ var (
 	layerFilter = regexp.MustCompile(`layerFilter=\{\s*layerStack=\s*([0-9]+)\b`)
 )
 
+var errNoCapture = errors.New("cannot map the display to a screenshot target")
+
+func captureArgs(id string) []string {
+	if id == "main" {
+		return []string{"screencap", "-p"}
+	}
+	return []string{"screencap", "-d", id, "-p"}
+}
+
 // Android 13 screencap expects the compositor ID, not the logical display
 // used by am and input. A takeover mirror shares the source layer stack,
 // so also match the backend that created the original display.
@@ -167,7 +176,7 @@ func captureID(out string, id int, native bool) (string, error) {
 		}
 	}
 	if match == "" {
-		return "", fmt.Errorf("cannot map display %d to a screenshot target", id)
+		return "", fmt.Errorf("display %d: %w", id, errNoCapture)
 	}
 	n, err := strconv.ParseUint(match, 10, 64)
 	if err != nil {
@@ -185,21 +194,27 @@ func (p *phone) capture(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 		id, err := captureID(out, p.display, p.owner != nil && p.owner.backend() == "native")
+		if errors.Is(err, errNoCapture) && p.display == 0 {
+			// Android 12 lists displays in another format. Without an ID,
+			// screencap takes the main display.
+			id, err = "main", nil
+		}
 		if err != nil {
 			return nil, err
 		}
 		p.captureID = id
 	}
-	return p.execOut(ctx, "screencap", "-d", p.captureID, "-p")
+	return p.execOut(ctx, captureArgs(p.captureID)...)
 }
 
 var (
 	activityDisplay = regexp.MustCompile(`^Display #([0-9]+)\b`)
-	resumedPkg      = regexp.MustCompile(`topResumedActivity=.*\bu[0-9]+\s+([A-Za-z0-9_.]+)/`)
+	// Android 12 has only mResumedActivity, one for each task from the top.
+	resumedPkg = regexp.MustCompile(`\b(top|m)ResumedActivity[=:].*\bu[0-9]+\s+([A-Za-z0-9_.]+)/`)
 )
 
 func (p *phone) activeApps(ctx context.Context) (map[int]string, error) {
-	out, err := p.sh(ctx, `dumpsys activity activities | grep -E '^Display #|topResumedActivity='`)
+	out, err := p.sh(ctx, `dumpsys activity activities | grep -E '^Display #|topResumedActivity=|mResumedActivity:'`)
 	if err != nil {
 		return nil, err
 	}
@@ -212,8 +227,8 @@ func (p *phone) activeApps(ctx context.Context) (map[int]string, error) {
 				return nil, err
 			}
 			active[id] = ""
-		} else if m := resumedPkg.FindStringSubmatch(line); m != nil && id >= 0 {
-			active[id] = m[1]
+		} else if m := resumedPkg.FindStringSubmatch(line); m != nil && id >= 0 && (m[1] == "top" || active[id] == "") {
+			active[id] = m[2]
 		}
 	}
 	if _, ok := active[0]; !ok {
@@ -225,7 +240,7 @@ func (p *phone) activeApps(ctx context.Context) (map[int]string, error) {
 // Android may move an existing task across displays. Avoid taking an app
 // from another visible screen, then verify where Android actually put it.
 func (p *phone) launch(ctx context.Context, pkg, intent string) error {
-	lock, err := phoneLock(ctx, "launch")
+	lock, err := p.lock(ctx, "launch")
 	if err != nil {
 		return err
 	}
@@ -245,7 +260,10 @@ func (p *phone) launch(ctx context.Context, pkg, intent string) error {
 	if err != nil {
 		return err
 	}
-	if strings.Contains(out, "Error") || strings.Contains(out, "Exception") || strings.Contains(out, "unable to resolve") {
+	if strings.Contains(out, "unable to resolve") {
+		return fmt.Errorf("%s has no screen for this, so check app_links", pkg)
+	}
+	if strings.Contains(out, "Error") || strings.Contains(out, "Exception") {
 		return fmt.Errorf("could not start %s on display %d: %s", pkg, p.display, out)
 	}
 	if p.display != 0 {

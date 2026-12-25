@@ -23,15 +23,15 @@ final class PhoneMirror {
         }
     }
 
-    func toggle(device: String?) {
-        running ? stop() : start(device: device)
+    func toggle(device: String?, serial: String?) {
+        running ? stop() : start(device: device, serial: serial)
     }
 
     func stop() {
         process?.terminate()
     }
 
-    func start(device: String?) {
+    func start(device: String?, serial: String?) {
         guard process == nil else { return }
         error = nil
         guard let scrcpy = Self.find("scrcpy") else {
@@ -41,7 +41,8 @@ final class PhoneMirror {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: scrcpy)
         p.arguments = [
-            "--select-usb",                 // the phone on the cable, even if others are on Wi-Fi adb
+            // The daemon's phone, or without one the phone on the cable.
+            serial.map { "--serial=\($0)" } ?? "--select-usb",
             "--stay-awake",                 // keep the screen on while mirrored (and plugged in)
             "--window-title", device.map { "Cord · \($0)" } ?? "Cord",
         ]

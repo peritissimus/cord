@@ -98,7 +98,7 @@ func (p *phone) runField(ctx context.Context, action, value, expected string) er
 			return nil
 		}
 	}
-	lock, err := phoneLock(ctx, "ui")
+	lock, err := p.lock(ctx, "ui")
 	if err != nil {
 		return err
 	}

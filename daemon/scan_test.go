@@ -90,9 +90,9 @@ esac`
 		boundSerial: "phone", awakeChecked: true, sessions: &sessionPool{ui: ui}}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
-	b := &appBinding{pkg: "com.test"}
+	b := &appBinding{pkg: "com.test", phone: "phone"}
 	r := &sequence{phone: p, app: b.pkg}
-	c := &jsCell{ctx: ctx, cancel: cancel, phone: p, apps: map[string]*appBinding{"h": b}, targets: map[string]*sequence{"": r}}
+	c := &jsCell{ctx: ctx, cancel: cancel, phone: p, apps: map[string]*appBinding{"h": b}, targets: map[string]*sequence{b.key(): r}}
 	return c, r, b, log
 }
 
@@ -218,7 +218,7 @@ func TestJSPhoneActions(t *testing.T) {
 		}
 	}
 	c.apps["h"].session = "bg"
-	c.targets["bg"] = c.targets[""]
+	c.targets["bg"] = c.targets[":phone"]
 	if _, err := c.command(jsCommand{Op: "key", Handle: "h", Key: "back"}); err == nil {
 		t.Fatal("key on a background display")
 	}

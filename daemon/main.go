@@ -8,6 +8,7 @@
 //
 //	daemon     run the supervisor (root, started by launchd)
 //	status     print the daemon's status as JSON
+//	phones     list phones and their keys; phones default KEY picks the default
 //	bench      measure the USB link, throughput, latency, UDP, IPv6 and ping
 //	mcp        MCP server (stdio) for operating the phone; runs as the user
 //	mcp-register  add cord to Claude Code and/or Codex (-claude, -codex, -remove)
@@ -51,6 +52,8 @@ func main() {
 		err = runDaemon(os.Args[2:])
 	case "status":
 		err = printStatus()
+	case "phones":
+		err = runPhones(os.Args[2:])
 	case "bench":
 		err = runBench(os.Args[2:])
 	case "js-worker":
@@ -80,6 +83,6 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cordd daemon|status|bench|mcp|mcp-register|install|uninstall|version")
+	fmt.Fprintln(os.Stderr, "usage: cordd daemon|status|phones|bench|mcp|mcp-register|install|uninstall|version")
 	os.Exit(2)
 }

@@ -62,7 +62,7 @@ func (p *phone) monitor(name string, d *displaySession) error {
 		listener.Close()
 		close(d.unlinked)
 	}()
-	target := &phone{adb: p.adb, sessions: p.sessions, display: d.id, boundSerial: d.serial, owner: d}
+	target := &phone{adb: p.adb, sessions: p.sessions, display: d.id, phoneID: d.phone(), boundSerial: d.serial, owner: d}
 	go func() {
 		for {
 			conn, err := listener.Accept()

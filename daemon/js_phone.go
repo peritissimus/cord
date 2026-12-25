@@ -12,22 +12,31 @@ import (
 )
 
 type jsCommand struct {
-	Op, App, Session, Handle, Ref, Query, Direction string
-	Background, Exact, Gone, Fresh                  bool
-	Start, End, Index                               *int
-	Text                                            *string
-	Timeout                                         float64
-	URL, Key                                        string
-	X, Y                                            *int
-	Max, Size                                       int
-	Images                                          bool
+	Op, App, Phone, Session, Handle, Ref, Query, Direction string
+	Background, Exact, Gone, Fresh                         bool
+	Start, End, Index                                      *int
+	Text                                                   *string
+	Timeout                                                float64
+	URL, Key                                               string
+	X, Y                                                   *int
+	Max, Size                                              int
+	Images                                                 bool
 }
 
 type appBinding struct {
 	session, pkg, serial string
+	phone                string // hardware serial, or before binding the caller's choice
 	lifetime             <-chan struct{}
 	reviewEpoch          uint64
 	history              editorHistory
+}
+
+// key names the display. Session names never contain a colon.
+func (b *appBinding) key() string {
+	if b.session != "" {
+		return b.session
+	}
+	return ":" + b.phone
 }
 
 type jsCell struct {
@@ -51,7 +60,7 @@ func (c *jsCell) release() {
 			c.phone.sessions.mu.Unlock()
 			d.busy.Unlock()
 		} else {
-			c.phone.sessions.mainBusy.Unlock()
+			c.phone.sessions.mainScreen(r.phone.id()).Unlock()
 		}
 		delete(c.targets, name)
 	}
@@ -61,7 +70,16 @@ func (c *jsCell) release() {
 // phone or a replacement display, even if the session name is reused.
 func (c *jsCell) target(b *appBinding, create bool) (*sequence, bool, error) {
 	p := *c.phone
-	if r := c.targets[b.session]; r != nil {
+	p.want = b.phone
+	var h handset
+	if b.session == "" && c.targets[b.key()] == nil {
+		var err error
+		if h, err = p.handset(c.ctx); err != nil {
+			return nil, false, err
+		}
+		b.phone = h.ID
+	}
+	if r := c.targets[b.key()]; r != nil {
 		if r.app != b.pkg {
 			return nil, false, errors.New("one app per display in a cell")
 		}
@@ -72,19 +90,19 @@ func (c *jsCell) target(b *appBinding, create bool) (*sequence, bool, error) {
 	}
 	created := false
 	if b.session == "" {
-		if !p.sessions.mainBusy.TryLock() {
+		busy := p.sessions.mainScreen(h.ID)
+		if !busy.TryLock() {
 			return nil, false, errors.New("main screen busy")
 		}
-		sn, err := p.serial(c.ctx)
-		if err == nil && b.serial != "" && sn != b.serial {
+		var err error
+		if b.serial != "" && h.Serial != b.serial {
 			err = errors.New("connected phone changed")
-		}
-		if err == nil {
-			p.boundSerial = sn
+		} else {
+			p.phoneID, p.boundSerial = h.ID, h.Serial
 			_, err = p.ensureAwake(c.ctx)
 		}
 		if err != nil {
-			p.sessions.mainBusy.Unlock()
+			busy.Unlock()
 			return nil, false, err
 		}
 		p.awakeChecked = true
@@ -98,14 +116,14 @@ func (c *jsCell) target(b *appBinding, create bool) (*sequence, bool, error) {
 			return nil, false, errors.New("display changed, inspect with ui_tree and bind again")
 		}
 		created = newDisplay
-		p.display, p.boundSerial, p.owner = d.id, d.serial, d
+		p.display, p.phoneID, p.boundSerial, p.owner = d.id, d.phone(), d.serial, d
 		d.canReuse = false
 		p.sessions.mu.Lock()
 		d.cancelRun = c.cancel
 		p.sessions.mu.Unlock()
 	}
 	r := &sequence{phone: &p, app: b.pkg}
-	c.targets[b.session] = r
+	c.targets[b.key()] = r
 	return r, created, nil
 }
 
@@ -117,9 +135,21 @@ func (c *jsCell) bind(cmd jsCommand) (any, error) {
 	if !pkgRE.MatchString(name) {
 		return nil, errors.New("use a package name or app alias")
 	}
-	session := cmd.Session
+	session, seed := cmd.Session, name
 	if session == "" && cmd.Background {
-		session = fmt.Sprintf("js-%x", sha256.Sum256([]byte(name)))[:15]
+		if cmd.Phone != "" {
+			// The same app can be open on several phones.
+			h, err := c.phone.adb.resolve(c.ctx, cmd.Phone)
+			if err != nil {
+				return nil, err
+			}
+			if def, err := c.phone.adb.defaultSerial(); err != nil {
+				return nil, err
+			} else if h.ID != def {
+				seed += "\x00" + h.ID
+			}
+		}
+		session = fmt.Sprintf("js-%x", sha256.Sum256([]byte(seed)))[:15]
 	}
 	if session != "" && !nameRE.MatchString(session) {
 		return nil, errors.New("invalid session name")
@@ -132,7 +162,7 @@ func (c *jsCell) bind(cmd jsCommand) (any, error) {
 			return nil, err
 		}
 	}
-	b := &appBinding{session: session, pkg: name}
+	b := &appBinding{session: session, pkg: name, phone: strings.TrimSpace(cmd.Phone)}
 	r, created, err := c.target(b, cmd.Op == "app")
 	if err != nil {
 		return nil, err
@@ -150,14 +180,14 @@ func (c *jsCell) bind(cmd jsCommand) (any, error) {
 		}
 		return nil, err
 	}
-	b.serial = r.phone.boundSerial
+	b.serial, b.phone = r.phone.boundSerial, r.phone.id()
 	if r.phone.owner != nil {
 		b.lifetime = r.phone.owner.done
 		b.reviewEpoch = r.phone.owner.reviewEpoch
 	}
 	id := rand.Text()
 	c.apps[id] = b
-	return map[string]string{"app": name, "handle": id, "session": session}, nil
+	return map[string]string{"app": name, "handle": id, "session": session, "phone": c.phone.adb.label(b.phone)}, nil
 }
 
 func (c *jsCell) closeTarget(session string) error {

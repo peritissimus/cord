@@ -23,7 +23,8 @@ import (
 const maxSessions = 5
 
 type sessionPool struct {
-	mainBusy sync.RWMutex
+	mainMu   sync.Mutex
+	mainBusy map[string]*sync.RWMutex // main display locks, by phone
 	ui       *uiBridge
 	mu       sync.Mutex
 	live     map[string]*displaySession
@@ -76,6 +77,7 @@ type displaySession struct {
 	reviewEpoch   uint64 // invalidates app handles after manual control or reattachment
 	restoreFailed bool
 	lastApp       string
+	phoneID       string // hardware serial, kept when the connection changes
 	serial        string
 	id            int
 	process       *os.Process
@@ -213,7 +215,7 @@ func (p *phone) listSessions(_ context.Context, req *mcp.CallToolRequest, _ stru
 		if d.persistent {
 			mode = "persistent"
 		}
-		lines = append(lines, fmt.Sprintf("%s (display %d, %s, %s, %s, %s)", d.name, d.id, d.agent, mode, d.status(), d.backend()))
+		lines = append(lines, fmt.Sprintf("%s (display %d, %s, %s, %s, %s, phone %s)", d.name, d.id, d.agent, mode, d.status(), d.backend(), p.adb.label(d.phone())))
 	}
 	sort.Strings(lines)
 	return text(fmt.Sprintf("%d background sessions\n%s", len(lines), strings.Join(lines, "\n"))), nil, nil
@@ -232,6 +234,13 @@ func (d *displaySession) status() string {
 	default:
 		return "active"
 	}
+}
+
+func (d *displaySession) phone() string {
+	if d.phoneID != "" {
+		return d.phoneID
+	}
+	return d.serial
 }
 
 func (d *displaySession) backend() string {
@@ -301,6 +310,7 @@ func (s *sessionPool) closeLocked(d *displaySession) error {
 }
 
 type screenInput struct {
+	phoneInput
 	Session sessionName `json:"session,omitempty" jsonschema:"named background display from open_app. Omit for the main screen"`
 }
 
@@ -322,12 +332,16 @@ func (in screenInput) sessionName() string { return string(in.Session) }
 
 // Bind the entire operation, including any waits and follow-up observation,
 // to one phone and display. The server's default target is never mutated.
-func onScreen[T interface{ sessionName() string }](p *phone, fn func(*phone, context.Context, *mcp.CallToolRequest, T) (*mcp.CallToolResult, any, error)) mcp.ToolHandlerFor[T, any] {
+func onScreen[T interface {
+	sessionName() string
+	phoneName() string
+}](p *phone, fn func(*phone, context.Context, *mcp.CallToolRequest, T) (*mcp.CallToolResult, any, error)) mcp.ToolHandlerFor[T, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in T) (*mcp.CallToolResult, any, error) {
 		target := *p
 		name := in.sessionName()
 		app, create := any(in).(openAppIn)
 		target.agent = agentName(req)
+		target.want = in.phoneName()
 		target.persistent = app.Persistent
 		if name == "" && app.Persistent {
 			return nil, nil, errors.New("persistent requires a named session")
@@ -342,7 +356,7 @@ func onScreen[T interface{ sessionName() string }](p *phone, fn func(*phone, con
 				return nil, nil, err
 			}
 			defer d.busy.Unlock()
-			target.display, target.boundSerial, target.owner = d.id, d.serial, d
+			target.display, target.phoneID, target.boundSerial, target.owner = d.id, d.phone(), d.serial, d
 			_, tree := any(in).(uiTreeIn)
 			_, shot := any(in).(screenshotIn)
 			if d.needsReview && !tree && !shot && !(create && d.restoreFailed) {
@@ -382,13 +396,13 @@ func onScreen[T interface{ sessionName() string }](p *phone, fn func(*phone, con
 			}
 			return res, out, err
 		}
-		sn, err := p.serial(ctx)
+		h, err := target.handset(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
 		// A main-screen run must not interleave with other clients' input.
 		if p.sessions != nil {
-			lock := &p.sessions.mainBusy
+			lock := p.sessions.mainScreen(h.ID)
 			if _, batch := any(in).(runIn); batch {
 				if !lock.TryLock() {
 					return nil, nil, errors.New("main screen is busy")
@@ -401,7 +415,7 @@ func onScreen[T interface{ sessionName() string }](p *phone, fn func(*phone, con
 				defer lock.RUnlock()
 			}
 		}
-		target.boundSerial = sn
+		target.phoneID, target.boundSerial = h.ID, h.Serial
 		return fn(&target, ctx, req, in)
 	}
 }
@@ -424,6 +438,13 @@ func (p *phone) acquire(ctx context.Context, name string, create bool) (*display
 		if p.persistent && !d.persistent {
 			return nil, false, errors.New("choose persistence when creating a session")
 		}
+		if p.want != "" {
+			if h, err := p.adb.resolve(ctx, p.want); err != nil {
+				return nil, false, err
+			} else if h.ID != d.phone() {
+				return nil, false, fmt.Errorf("session %q is on phone %s, not %s", name, p.adb.label(d.phone()), p.adb.label(h.ID))
+			}
+		}
 		if !d.busy.TryLock() {
 			return nil, false, fmt.Errorf("session %q is busy, retry after the current action", name)
 		}
@@ -440,14 +461,15 @@ func (p *phone) acquire(ctx context.Context, name string, create bool) (*display
 	if s.count(p.client) >= maxSessions {
 		return nil, false, fmt.Errorf("limit of %d sessions reached, close a session first", maxSessions)
 	}
-	sn, err := p.serial(ctx)
+	h, err := p.handset(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	d, err := p.startDisplay(ctx, sn)
+	d, err := p.startDisplay(ctx, h.Serial)
 	if err != nil {
 		return nil, false, err
 	}
+	d.phoneID = h.ID
 	d.key, d.name, d.agent, d.client, d.persistent = p.client+"/"+name, name, p.agent, p.client, p.persistent
 	if err := p.monitor(name, d); err != nil {
 		d.stop()

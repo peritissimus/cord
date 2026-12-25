@@ -86,6 +86,7 @@ struct TetherStatus: Decodable, Equatable {
     var state: State
     var message: String
     var device: String?
+    var serial: String?
     var since: Date?
     var upTotal: Int64
     var downTotal: Int64
@@ -100,7 +101,7 @@ struct TetherStatus: Decodable, Equatable {
     var preferWifi = true
 
     enum CodingKeys: String, CodingKey {
-        case state, message, device, since, connections, ipv6, phone, usage, warnings, uplink
+        case state, message, device, serial, since, connections, ipv6, phone, usage, warnings, uplink
         case preferWifi = "prefer_wifi"
         case upTotal = "up_total", downTotal = "down_total", upRate = "up_rate", downRate = "down_rate"
     }
@@ -110,6 +111,7 @@ struct TetherStatus: Decodable, Equatable {
         state = (try? c.decode(State.self, forKey: .state)) ?? .error
         message = try c.decode(String.self, forKey: .message)
         device = try c.decodeIfPresent(String.self, forKey: .device)
+        serial = try? c.decodeIfPresent(String.self, forKey: .serial)
         upTotal = try c.decode(Int64.self, forKey: .upTotal)
         downTotal = try c.decode(Int64.self, forKey: .downTotal)
         upRate = try c.decode(Int64.self, forKey: .upRate)
